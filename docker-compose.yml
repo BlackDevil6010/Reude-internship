@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:16
+    container_name: reude_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reude_os}
+      POSTGRES_USER: ${POSTGRES_USER:-reude_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-reude_dev_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-reude_admin} -d ${POSTGRES_DB:-reude_os}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - reude_network
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: reude_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_ENGINE: postgres
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - backend_static:/app/staticfiles
+      - backend_media:/app/media
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py runserver 0.0.0.0:8000"
+    networks:
+      - reude_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: reude_frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api}
+      VITE_APP_NAME: ${VITE_APP_NAME:-REUDE TECHNOLOGIES}
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - backend
+    command: npm run dev -- --host 0.0.0.0 --port 5173
+    networks:
+      - reude_network
+
+volumes:
+  postgres_data:
+  backend_static:
+  backend_media:
+
+networks:
+  reude_network:
+    driver: bridge
