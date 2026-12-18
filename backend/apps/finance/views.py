@@ -11,6 +11,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import Budget, Expense, FinancialTransaction, Invoice
+from apps.departments.csv_import import parse_decimal, process_csv_import
 from .permissions import IsFinanceDepartmentMember, IsFinanceManagerOrSuperAdmin
 from .serializers import (
     BudgetSerializer,
@@ -153,6 +154,46 @@ class FinancialTransactionViewSet(
 
     def perform_create(self, serializer):
         serializer.save(recorded_by=self.request.user)
+
+    @action(detail=False, methods=["post"], url_path="import-csv")
+    def import_csv(self, request):
+        def validate_row(row):
+            tx_type = (row.get("transaction_type") or "").upper()
+            if tx_type not in ("INCOME", "EXPENSE"):
+                raise ValueError("transaction_type must be INCOME or EXPENSE.")
+            category = row.get("category", "")
+            if not category:
+                raise ValueError("category is required.")
+            amount = parse_decimal(row.get("amount"), "amount", allow_zero=False)
+            ref = row.get("reference_no") or ""
+            is_dup = bool(ref and FinancialTransaction.objects.filter(reference_no=ref).exists())
+            return (
+                {
+                    "transaction_type": tx_type,
+                    "category": category,
+                    "amount": str(amount),
+                    "reference_no": ref,
+                    "payment_method": row.get("payment_method") or "BANK_TRANSFER",
+                    "description": row.get("description", ""),
+                },
+                ref or None,
+                is_dup,
+            )
+
+        def create_row(item, user):
+            kwargs = {**item, "amount": parse_decimal(item["amount"], "amount", allow_zero=False)}
+            if not kwargs.get("reference_no"):
+                kwargs.pop("reference_no", None)
+            FinancialTransaction.objects.create(recorded_by=user, **kwargs)
+
+        return process_csv_import(
+            request,
+            required_columns=["transaction_type", "category", "amount"],
+            row_validator=validate_row,
+            row_creator=create_row,
+            resource_type="FinancialTransaction",
+            audit_action="FINANCE_TRANSACTIONS_CSV_IMPORTED",
+        )
 
 
 class ExpenseViewSet(viewsets.ModelViewSet):

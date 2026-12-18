@@ -5,8 +5,10 @@ import AppLayout from './components/layout/AppLayout';
 import { LoadingSpinner } from './components/common';
 import LoginPage from './pages/auth/LoginPage';
 import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
+import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 import UnauthorizedPage from './pages/UnauthorizedPage';
 import {
+  CompanyOverviewPage,
   GrowthIntelligencePage,
   TeamPage,
 } from './pages/admin';
@@ -38,6 +40,14 @@ export default function App() {
           {/* Public Auth & Error Routes */}
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route
+            path="/change-password"
+            element={
+              <ProtectedRoute>
+                <ChangePasswordPage />
+              </ProtectedRoute>
+            }
+          />
           <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
           {/* Protected Enterprise Shell Routes */}
@@ -51,7 +61,15 @@ export default function App() {
             {/* Admin Portal */}
             <Route
               path="/admin"
-              element={<Navigate to="/admin/team" replace />}
+              element={<Navigate to="/admin/overview" replace />}
+            />
+            <Route
+              path="/admin/overview"
+              element={
+                <ProtectedRoute superAdminOnly>
+                  <CompanyOverviewPage />
+                </ProtectedRoute>
+              }
             />
             <Route
               path="/admin/team"

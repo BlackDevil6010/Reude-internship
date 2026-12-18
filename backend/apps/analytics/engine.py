@@ -1,7 +1,8 @@
 from decimal import Decimal
 
 from django.apps import apps
-from django.db.models import F, Sum
+from django.db.models import DecimalField, ExpressionWrapper, F, Sum
+from django.db.models.functions import Coalesce, TruncMonth
 from django.utils import timezone
 
 from apps.approvals.models import ApprovalRequest
@@ -24,7 +25,9 @@ def compute_company_kpis() -> dict:
     Lead = _get_model_safe("sales", "Lead")
     Campaign = _get_model_safe("marketing", "Campaign")
     Project = _get_model_safe("projects", "Project")
+    Task = _get_model_safe("projects", "Task")
     Product = _get_model_safe("inventory", "Product")
+    StockTransaction = _get_model_safe("inventory", "StockTransaction")
 
     total_income = Decimal("0.00")
     total_expenses = Decimal("0.00")
@@ -67,10 +70,20 @@ def compute_company_kpis() -> dict:
     total_projects = Project.objects.count() if Project is not None else 0
     delayed_projects = Project.objects.filter(status="DELAYED").count() if Project is not None else 0
     active_projects = Project.objects.filter(status="ACTIVE").count() if Project is not None else 0
+    completed_projects = Project.objects.filter(status="COMPLETED").count() if Project is not None else 0
+
+    total_tasks = Task.objects.count() if Task is not None else 0
+    completed_tasks = Task.objects.filter(status="DONE").count() if Task is not None else 0
+    pending_tasks = Task.objects.exclude(status="DONE").count() if Task is not None else 0
+    task_completion_rate_pct = (
+        round((completed_tasks / total_tasks) * 100, 1) if total_tasks else 0.0
+    )
 
     total_products = Product.objects.count() if Product is not None else 0
     low_stock_products = 0
     out_of_stock_products = 0
+    available_stock = 0
+    inventory_value = Decimal("0.00")
     if Product is not None:
         low_stock_products = Product.objects.filter(
             quantity_on_hand__lte=F("reserved_quantity") + F("reorder_level")
@@ -78,6 +91,86 @@ def compute_company_kpis() -> dict:
         out_of_stock_products = Product.objects.filter(
             quantity_on_hand__lte=F("reserved_quantity")
         ).count()
+        stock_agg = Product.objects.aggregate(
+            total_on_hand=Coalesce(Sum("quantity_on_hand"), Decimal("0.00")),
+            total_reserved=Coalesce(Sum("reserved_quantity"), Decimal("0.00")),
+            total_value=Coalesce(
+                Sum(
+                    ExpressionWrapper(
+                        F("quantity_on_hand") * F("selling_price"),
+                        output_field=DecimalField(max_digits=16, decimal_places=2),
+                    )
+                ),
+                Decimal("0.00"),
+            ),
+        )
+        available_stock = int(
+            max(Decimal("0.00"), (stock_agg["total_on_hand"] or Decimal("0.00")) - (stock_agg["total_reserved"] or Decimal("0.00")))
+        )
+        inventory_value = stock_agg["total_value"] or Decimal("0.00")
+
+    # Monthly Revenue vs Expenses & Profit Trends
+    monthly_finance = []
+    if FinancialTransaction is not None:
+        monthly_rows = (
+            FinancialTransaction.objects.annotate(month=TruncMonth("transaction_date"))
+            .values("month", "transaction_type")
+            .annotate(total=Coalesce(Sum("amount"), Decimal("0.00")))
+            .order_by("month")
+        )
+        by_month = {}
+        for row in monthly_rows:
+            m_key = row["month"].strftime("%Y-%m") if row["month"] else "Unknown"
+            if m_key not in by_month:
+                by_month[m_key] = {"month": m_key, "income": 0.0, "expenses": 0.0, "profit": 0.0}
+            if row["transaction_type"] == "INCOME":
+                by_month[m_key]["income"] += float(row["total"])
+            elif row["transaction_type"] == "EXPENSE":
+                by_month[m_key]["expenses"] += float(row["total"])
+        for entry in by_month.values():
+            entry["profit"] = round(entry["income"] - entry["expenses"], 2)
+        monthly_finance = list(by_month.values())[-12:]
+
+    # Sales Performance Trends (monthly orders & revenue)
+    sales_trends = []
+    if SalesOrder is not None:
+        sales_rows = (
+            SalesOrder.objects.annotate(month=TruncMonth("created_at"))
+            .values("month")
+            .annotate(
+                revenue=Coalesce(Sum("total_amount"), Decimal("0.00")),
+            )
+            .order_by("month")
+        )
+        for row in sales_rows:
+            m_key = row["month"].strftime("%Y-%m") if row["month"] else "Unknown"
+            sales_trends.append(
+                {
+                    "month": m_key,
+                    "revenue": float(row["revenue"]),
+                }
+            )
+        sales_trends = sales_trends[-12:]
+
+    # Inventory Movement (IN vs OUT)
+    inventory_movement = []
+    if StockTransaction is not None:
+        mov_rows = (
+            StockTransaction.objects.annotate(month=TruncMonth("created_at"))
+            .values("month", "tx_type")
+            .annotate(qty=Coalesce(Sum("quantity"), Decimal("0.00")))
+            .order_by("month")
+        )
+        mov_by_month = {}
+        for row in mov_rows:
+            m_key = row["month"].strftime("%Y-%m") if row["month"] else "Unknown"
+            if m_key not in mov_by_month:
+                mov_by_month[m_key] = {"month": m_key, "stock_in": 0, "stock_out": 0}
+            if row["tx_type"] == "IN":
+                mov_by_month[m_key]["stock_in"] += int(row["qty"])
+            elif row["tx_type"] == "OUT":
+                mov_by_month[m_key]["stock_out"] += int(row["qty"])
+        inventory_movement = list(mov_by_month.values())[-12:]
 
     pending_approvals = ApprovalRequest.objects.filter(
         status=ApprovalRequest.Status.PENDING
@@ -104,15 +197,27 @@ def compute_company_kpis() -> dict:
         "projects": {
             "total_projects": total_projects,
             "active_projects": active_projects,
+            "completed_projects": completed_projects,
             "delayed_projects": delayed_projects,
+            "total_tasks": total_tasks,
+            "completed_tasks": completed_tasks,
+            "pending_tasks": pending_tasks,
+            "task_completion_rate_pct": task_completion_rate_pct,
         },
         "inventory": {
             "total_products": total_products,
+            "available_stock": available_stock,
             "low_stock_products": low_stock_products,
             "out_of_stock_products": out_of_stock_products,
+            "inventory_value": float(inventory_value),
         },
         "approvals": {
             "pending_approvals": pending_approvals,
+        },
+        "trends": {
+            "monthly_finance": monthly_finance,
+            "sales_trends": sales_trends,
+            "inventory_movement": inventory_movement,
         },
         "generated_at": timezone.now().isoformat(),
     }

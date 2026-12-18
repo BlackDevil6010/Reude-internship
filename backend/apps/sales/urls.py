@@ -6,6 +6,8 @@ from .views import (
     LeadViewSet,
     OpportunityViewSet,
     SalesDashboardView,
+    SalesFulfillmentActionView,
+    SalesFulfillmentQueueView,
     SalesOrderViewSet,
     SalesReportView,
     SalesTargetViewSet,
@@ -21,5 +23,11 @@ router.register(r"targets", SalesTargetViewSet, basename="sales-target")
 urlpatterns = [
     path("dashboard/", SalesDashboardView.as_view(), name="sales-dashboard"),
     path("reports/", SalesReportView.as_view(), name="sales-reports"),
+    path("fulfillment-queue/", SalesFulfillmentQueueView.as_view(), name="sales-fulfillment-queue"),
+    path(
+        "fulfillment-queue/<uuid:pk>/fulfill/",
+        SalesFulfillmentActionView.as_view(),
+        name="sales-fulfillment-action",
+    ),
     path("", include(router.urls)),
 ]

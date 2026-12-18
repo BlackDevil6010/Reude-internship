@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    CatalogOptionsView,
     InventoryDashboardView,
     InventoryReportView,
     ProductCategoryViewSet,
@@ -17,5 +18,6 @@ router.register(r"stock-transactions", StockTransactionViewSet, basename="invent
 urlpatterns = [
     path("dashboard/", InventoryDashboardView.as_view(), name="inventory-dashboard"),
     path("reports/", InventoryReportView.as_view(), name="inventory-reports"),
+    path("catalog-options/", CatalogOptionsView.as_view(), name="inventory-catalog-options"),
     path("", include(router.urls)),
 ]

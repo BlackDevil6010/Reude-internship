@@ -20,6 +20,14 @@ class LoginSerializer(serializers.Serializer):
             raise serializers.ValidationError("Invalid email or password.")
         if not user.is_active:
             raise serializers.ValidationError("This account has been deactivated.")
+        if not getattr(user, "is_super_admin", False):
+            profile = getattr(user, "employee_profile", None)
+            if profile and profile.employment_status in ("SUSPENDED", "TERMINATED"):
+                raise serializers.ValidationError("This employee account is suspended or terminated.")
+            if not user.get_department_codes():
+                raise serializers.ValidationError(
+                    "Your account has no active department assignment. Contact your administrator."
+                )
         attrs["user"] = user
         return attrs
 
@@ -52,6 +60,22 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         return attrs
 
 
+class ChangePasswordSerializer(serializers.Serializer):
+    current_password = serializers.CharField(write_only=True, trim_whitespace=False)
+    new_password = serializers.CharField(write_only=True, min_length=8, trim_whitespace=False)
+
+    def validate_current_password(self, value):
+        user = self.context["request"].user
+        if not user.check_password(value):
+            raise serializers.ValidationError("Current password is incorrect.")
+        return value
+
+    def validate_new_password(self, value):
+        user = self.context["request"].user
+        password_validation.validate_password(value, user=user)
+        return value
+
+
 class PublicRegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True, min_length=8)
 
@@ -69,6 +93,15 @@ class PublicRegisterSerializer(serializers.ModelSerializer):
         if role_val == "SUPER_ADMIN":
             raise serializers.ValidationError(
                 {"role": "Super Admin role cannot be assigned via public registration."}
+            )
+        forbidden = [
+            f
+            for f in ("department", "department_code", "role", "role_code", "permissions", "is_staff", "is_superuser")
+            if f in initial and initial.get(f) not in (None, "", [])
+        ]
+        if forbidden:
+            raise serializers.ValidationError(
+                {forbidden[0]: "Department, role, or privilege fields cannot be set via public registration."}
             )
         return attrs
 

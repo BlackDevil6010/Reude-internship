@@ -2,8 +2,11 @@ from django.urls import path
 
 from .views import (
     AdminApprovalPoliciesView,
+    AdminEmployeeActivityView,
     AdminEmployeeDetailView,
     AdminEmployeeProvisionView,
+    AdminEmployeeResetPasswordView,
+    AdminEmployeeRevokeMembershipView,
     AdminPermissionListView,
     AdminRoleDetailView,
     AdminRoleListCreateView,
@@ -21,6 +24,9 @@ urlpatterns = [
     path("monitoring/<str:dept_slug>/", DepartmentMonitoringView.as_view(), name="dept-monitoring"),
     path("employees/", AdminEmployeeProvisionView.as_view(), name="admin-employees"),
     path("employees/<uuid:pk>/", AdminEmployeeDetailView.as_view(), name="admin-employee-detail"),
+    path("employees/<uuid:pk>/reset-password/", AdminEmployeeResetPasswordView.as_view(), name="admin-employee-reset-password"),
+    path("employees/<uuid:pk>/revoke-membership/", AdminEmployeeRevokeMembershipView.as_view(), name="admin-employee-revoke-membership"),
+    path("employees/<uuid:pk>/activity/", AdminEmployeeActivityView.as_view(), name="admin-employee-activity"),
     path("roles/", AdminRoleListCreateView.as_view(), name="admin-roles"),
     path("roles/<uuid:pk>/", AdminRoleDetailView.as_view(), name="admin-role-detail"),
     path("permissions/", AdminPermissionListView.as_view(), name="admin-permissions"),

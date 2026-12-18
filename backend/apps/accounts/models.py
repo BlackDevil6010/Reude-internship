@@ -108,6 +108,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     is_super_admin = models.BooleanField(default=False)
+    must_change_password = models.BooleanField(default=False)
+    tokens_valid_after = models.DateTimeField(null=True, blank=True)
     mfa_enabled = models.BooleanField(default=False)
     last_login_ip = models.GenericIPAddressField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -137,9 +139,11 @@ class User(AbstractBaseUser, PermissionsMixin):
 
     def get_active_memberships(self):
         if hasattr(self, "employee_profile"):
+            if self.employee_profile.employment_status in ("SUSPENDED", "TERMINATED"):
+                return []
             return self.employee_profile.memberships.select_related(
                 "department", "role"
-            ).filter(is_active=True)
+            ).filter(is_active=True, department__is_active=True)
         return []
 
     def has_module_permission(self, perm_code: str) -> bool:
@@ -149,8 +153,11 @@ class User(AbstractBaseUser, PermissionsMixin):
             return True
         if not hasattr(self, "employee_profile"):
             return False
+        if self.employee_profile.employment_status in ("SUSPENDED", "TERMINATED"):
+            return False
         return self.employee_profile.memberships.filter(
             is_active=True,
+            department__is_active=True,
             role__permissions__code=perm_code,
         ).exists()
 
@@ -159,8 +166,10 @@ class User(AbstractBaseUser, PermissionsMixin):
             return ["SALES_MARKETING", "FINANCE", "PROJECTS", "INVENTORY"]
         if not hasattr(self, "employee_profile"):
             return []
+        if self.employee_profile.employment_status in ("SUSPENDED", "TERMINATED"):
+            return []
         return list(
-            self.employee_profile.memberships.filter(is_active=True).values_list(
-                "department__code", flat=True
-            )
+            self.employee_profile.memberships.filter(
+                is_active=True, department__is_active=True
+            ).values_list("department__code", flat=True)
         )

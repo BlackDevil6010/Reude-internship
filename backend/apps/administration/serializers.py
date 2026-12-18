@@ -41,6 +41,8 @@ class ProvisionEmployeeSerializer(serializers.Serializer):
     department_code = serializers.ChoiceField(choices=Department.Code.choices)
     role_code = serializers.CharField(max_length=50, required=False, allow_blank=True)
     role_id = serializers.UUIDField(required=False, allow_null=True)
+    is_active = serializers.BooleanField(required=False, default=True)
+    must_change_password = serializers.BooleanField(required=False, default=True)
 
     def validate_email(self, value):
         email = value.strip().lower()
@@ -90,11 +92,16 @@ class ProvisionEmployeeSerializer(serializers.Serializer):
                 seq += 1
                 emp_code = f"EMP-{seq:04d}"
 
+        is_active = validated_data.get("is_active", True)
+        must_change_password = validated_data.get("must_change_password", True)
+
         user = User.objects.create_user(
             email=validated_data["email"],
             password=validated_data["password"],
             first_name=validated_data["first_name"],
             last_name=validated_data["last_name"],
+            is_active=is_active,
+            must_change_password=must_change_password,
         )
         profile = EmployeeProfile.objects.create(
             user=user,
@@ -104,12 +111,18 @@ class ProvisionEmployeeSerializer(serializers.Serializer):
             ),
             job_title=validated_data.get("job_title", ""),
             phone=validated_data.get("phone", ""),
+            employment_status=(
+                EmployeeProfile.Status.ACTIVE
+                if is_active
+                else EmployeeProfile.Status.SUSPENDED
+            ),
         )
         DepartmentMembership.objects.create(
             employee=profile,
             department=department,
             role=role,
             is_primary=True,
+            is_active=is_active,
             assigned_by=actor,
         )
         return profile

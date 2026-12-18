@@ -1,4 +1,7 @@
 from django.apps import apps
+from django.contrib.auth import password_validation
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
@@ -8,6 +11,7 @@ from rest_framework.views import APIView
 from apps.accounts.models import Permission, Role, User
 from apps.accounts.permissions import IsSuperAdmin
 from apps.accounts.serializers import PermissionSerializer, RoleSerializer
+from apps.accounts.utils import revoke_user_tokens
 from apps.analytics.engine import compute_company_kpis
 from apps.audit_logs.models import AuditLog
 from apps.audit_logs.utils import log_audit_event
@@ -21,6 +25,67 @@ from .serializers import (
     ProvisionEmployeeSerializer,
     SystemSettingSerializer,
 )
+
+
+def _filter_audit_activities(request):
+    qs = AuditLog.objects.select_related("actor").all()
+    params = request.query_params
+
+    dept = params.get("department")
+    if dept:
+        dept_upper = dept.strip().upper()
+        path_prefix_map = {
+            "SALES_MARKETING": "/api/sales",
+            "FINANCE": "/api/finance",
+            "PROJECTS": "/api/projects",
+            "INVENTORY": "/api/inventory",
+        }
+        prefix = path_prefix_map.get(dept_upper)
+        if prefix:
+            qs = qs.filter(
+                Q(path__startswith=prefix)
+                | Q(actor__employee_profile__memberships__department__code=dept_upper)
+            ).distinct()
+        else:
+            qs = qs.filter(
+                actor__employee_profile__memberships__department__code=dept_upper
+            ).distinct()
+
+    employee = params.get("employee")
+    if employee:
+        qs = qs.filter(
+            Q(actor_email__icontains=employee)
+            | Q(actor__employee_profile__employee_code__icontains=employee)
+        )
+
+    date_from = params.get("date_from")
+    if date_from:
+        qs = qs.filter(created_at__date__gte=date_from)
+
+    date_to = params.get("date_to")
+    if date_to:
+        qs = qs.filter(created_at__date__lte=date_to)
+
+    status_filter = params.get("status")
+    if status_filter == "success":
+        qs = qs.filter(status_code__lt=400)
+    elif status_filter == "failed":
+        qs = qs.filter(status_code__gte=400)
+
+    return [
+        {
+            "id": str(log.id),
+            "action": log.action,
+            "actor_email": log.actor_email,
+            "resource_type": log.resource_type,
+            "resource_id": log.resource_id,
+            "method": log.method,
+            "path": log.path,
+            "status_code": log.status_code,
+            "created_at": log.created_at,
+        }
+        for log in qs[:50]
+    ]
 
 
 class CompanyOverviewView(APIView):
@@ -38,10 +103,12 @@ class CompanyOverviewView(APIView):
                     "active_employees": EmployeeProfile.objects.filter(
                         employment_status=EmployeeProfile.Status.ACTIVE
                     ).count(),
+                    "total_employees": EmployeeProfile.objects.count(),
                     "departments": Department.objects.filter(is_active=True).count(),
                     "audit_events": AuditLog.objects.count(),
                 },
                 "kpis": kpis,
+                "recent_activities": _filter_audit_activities(request),
             }
         )
 
@@ -145,6 +212,10 @@ class AdminEmployeeDetailView(APIView):
             user.last_name = request.data["last_name"]
         if "is_active" in request.data:
             user.is_active = bool(request.data["is_active"])
+            if not user.is_active:
+                profile.employment_status = EmployeeProfile.Status.SUSPENDED
+            elif profile.employment_status == EmployeeProfile.Status.SUSPENDED:
+                profile.employment_status = EmployeeProfile.Status.ACTIVE
         user.save()
 
         if "job_title" in request.data:
@@ -154,6 +225,12 @@ class AdminEmployeeDetailView(APIView):
         if "employment_type" in request.data:
             profile.employment_type = request.data["employment_type"]
         profile.save()
+
+        if not user.is_active or profile.employment_status in (
+            EmployeeProfile.Status.SUSPENDED,
+            EmployeeProfile.Status.TERMINATED,
+        ):
+            revoke_user_tokens(user)
 
         dept_code = request.data.get("department_code")
         role_code = request.data.get("role_code")
@@ -165,10 +242,19 @@ class AdminEmployeeDetailView(APIView):
                 )
             dept = get_object_or_404(Department, code=dept_code)
             role = get_object_or_404(Role, code=role_code)
+            if request.data.get("replace_department", True):
+                DepartmentMembership.objects.filter(employee=profile).exclude(
+                    department=dept
+                ).update(is_active=False, is_primary=False)
             DepartmentMembership.objects.update_or_create(
                 employee=profile,
                 department=dept,
-                defaults={"role": role, "is_active": True, "assigned_by": request.user},
+                defaults={
+                    "role": role,
+                    "is_active": True,
+                    "is_primary": True,
+                    "assigned_by": request.user,
+                },
             )
 
         log_audit_event(
@@ -181,6 +267,101 @@ class AdminEmployeeDetailView(APIView):
             metadata={"updated_fields": list(request.data.keys())},
         )
         return Response(EmployeeProfileSerializer(profile).data, status=status.HTTP_200_OK)
+
+
+class AdminEmployeeResetPasswordView(APIView):
+    """Securely reset an employee's password and force change on next login (Super Admin only)."""
+
+    permission_classes = [IsSuperAdmin]
+
+    def post(self, request, pk):
+        profile = get_object_or_404(EmployeeProfile, pk=pk)
+        new_password = request.data.get("new_password") or request.data.get("password")
+        if not new_password or len(str(new_password)) < 8:
+            return Response(
+                {"new_password": ["Password must be at least 8 characters."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        user = profile.user
+        try:
+            password_validation.validate_password(new_password, user=user)
+        except DjangoValidationError as exc:
+            return Response(
+                {"new_password": list(exc.messages)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user.set_password(new_password)
+        user.must_change_password = bool(request.data.get("must_change_password", True))
+        user.save(update_fields=["password", "must_change_password", "updated_at"])
+        revoke_user_tokens(user)
+
+        log_audit_event(
+            "ADMIN_EMPLOYEE_PASSWORD_RESET",
+            actor=request.user,
+            request=request,
+            resource_type="EmployeeProfile",
+            resource_id=str(profile.id),
+            status_code=status.HTTP_200_OK,
+            metadata={"email": user.email},
+        )
+        return Response(
+            {"detail": "Employee password reset successfully. Active sessions revoked."},
+            status=status.HTTP_200_OK,
+        )
+
+
+class AdminEmployeeRevokeMembershipView(APIView):
+    """Revoke a department membership for an employee and invalidate sessions if none remain."""
+
+    permission_classes = [IsSuperAdmin]
+
+    def post(self, request, pk):
+        profile = get_object_or_404(EmployeeProfile, pk=pk)
+        dept_code = request.data.get("department_code")
+        qs = DepartmentMembership.objects.filter(employee=profile, is_active=True)
+        if dept_code:
+            qs = qs.filter(department__code=dept_code)
+        revoked_count = qs.update(is_active=False, is_primary=False)
+        if not profile.memberships.filter(is_active=True).exists():
+            revoke_user_tokens(profile.user)
+
+        log_audit_event(
+            "ADMIN_MEMBERSHIP_REVOKED",
+            actor=request.user,
+            request=request,
+            resource_type="EmployeeProfile",
+            resource_id=str(profile.id),
+            status_code=status.HTTP_200_OK,
+            metadata={"department_code": dept_code or "ALL", "revoked_count": revoked_count},
+        )
+        return Response(EmployeeProfileSerializer(profile).data, status=status.HTTP_200_OK)
+
+
+class AdminEmployeeActivityView(APIView):
+    """Review audit log activity for a specific employee (Super Admin only)."""
+
+    permission_classes = [IsSuperAdmin]
+
+    def get(self, request, pk):
+        profile = get_object_or_404(EmployeeProfile, pk=pk)
+        logs = AuditLog.objects.filter(actor=profile.user).order_by("-created_at")[:50]
+        return Response(
+            [
+                {
+                    "id": str(l.id),
+                    "action": l.action,
+                    "resource_type": l.resource_type,
+                    "resource_id": l.resource_id,
+                    "method": l.method,
+                    "path": l.path,
+                    "status_code": l.status_code,
+                    "created_at": l.created_at,
+                }
+                for l in logs
+            ],
+            status=status.HTTP_200_OK,
+        )
 
 
 class AdminRoleListCreateView(generics.ListCreateAPIView):

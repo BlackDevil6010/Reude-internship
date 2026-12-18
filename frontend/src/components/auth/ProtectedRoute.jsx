@@ -14,7 +14,7 @@ export default function ProtectedRoute({
   allowedDepartments = [],
   allowedRoles = [],
 }) {
-  const { isAuthenticated, isLoading, canAccessPortal } = useAuth();
+  const { isAuthenticated, isLoading, mustChangePassword, canAccessPortal } = useAuth();
   const location = useLocation();
 
   if (isLoading) {
@@ -27,6 +27,10 @@ export default function ProtectedRoute({
 
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  if (mustChangePassword && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
   }
 
   const authorized = canAccessPortal({

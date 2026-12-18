@@ -15,6 +15,7 @@ from apps.accounts.serializers import UserSerializer
 from apps.audit_logs.utils import get_client_ip, log_audit_event
 
 from .serializers import (
+    ChangePasswordSerializer,
     LoginSerializer,
     LogoutSerializer,
     PasswordResetConfirmSerializer,
@@ -45,6 +46,7 @@ class LoginView(APIView):
         user.save(update_fields=["last_login", "last_login_ip"])
 
         refresh = RefreshToken.for_user(user)
+        refresh["issued_ts"] = timezone.now().timestamp()
         log_audit_event(
             "AUTH_LOGIN_SUCCESS",
             actor=user,
@@ -65,6 +67,63 @@ class LoginView(APIView):
 
 class CustomTokenRefreshView(TokenRefreshView):
     permission_classes = [AllowAny]
+
+    def post(self, request, *args, **kwargs):
+        raw_refresh = request.data.get("refresh")
+        if raw_refresh:
+            try:
+                token = RefreshToken(raw_refresh)
+                user_id = token.get("user_id")
+                user = User.objects.filter(pk=user_id).first()
+                if not user or not user.is_active:
+                    return Response(
+                        {"detail": "Account is deactivated."},
+                        status=status.HTTP_401_UNAUTHORIZED,
+                    )
+                if not user.is_super_admin:
+                    profile = getattr(user, "employee_profile", None)
+                    if profile and profile.employment_status in ("SUSPENDED", "TERMINATED"):
+                        return Response(
+                            {"detail": "Employee account is suspended or terminated."},
+                            status=status.HTTP_401_UNAUTHORIZED,
+                        )
+                    if not user.get_department_codes():
+                        return Response(
+                            {"detail": "No active department membership assigned."},
+                            status=status.HTTP_401_UNAUTHORIZED,
+                        )
+            except TokenError:
+                pass
+        return super().post(request, *args, **kwargs)
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = ChangePasswordSerializer
+
+    def post(self, request):
+        serializer = ChangePasswordSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = request.user
+        user.set_password(serializer.validated_data["new_password"])
+        user.must_change_password = False
+        user.save(update_fields=["password", "must_change_password", "updated_at"])
+
+        log_audit_event(
+            "AUTH_PASSWORD_CHANGED",
+            actor=user,
+            request=request,
+            resource_type="User",
+            resource_id=str(user.id),
+            status_code=status.HTTP_200_OK,
+        )
+        return Response(
+            {
+                "detail": "Password changed successfully.",
+                "user": UserSerializer(user).data,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class LogoutView(APIView):

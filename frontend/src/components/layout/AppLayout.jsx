@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Eye,
   FolderKanban,
+  LayoutDashboard,
   Lightbulb,
   LogOut,
   Menu,
@@ -22,6 +23,12 @@ import { DEPARTMENT_CODES, useAuth } from '../../context/AuthContext';
 import StatusBadge from '../common/StatusBadge';
 
 const NAVIGATION_ITEMS = [
+  {
+    name: 'Company Overview',
+    path: '/admin/overview',
+    icon: LayoutDashboard,
+    superAdminOnly: true,
+  },
   {
     name: 'Employees & Interns',
     path: '/admin/team',
@@ -68,6 +75,7 @@ const NAVIGATION_ITEMS = [
 
 const BREADCRUMB_LABELS = {
   admin: 'Admin',
+  overview: 'Company Overview',
   team: 'Employees & Interns',
   intelligence: 'Growth Intelligence',
   sales: 'Sales & Marketing',
@@ -542,16 +550,33 @@ export default function AppLayout({ children }) {
                       {displayName}
                     </p>
                     <p className="text-xs text-gray-500 truncate">{user?.email}</p>
+                    {user?.employee_code || user?.job_title ? (
+                      <p className="text-[11px] text-gray-500 mt-1">
+                        {[user.employee_code, user.job_title].filter(Boolean).join(' • ')}
+                      </p>
+                    ) : null}
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {isSuperAdmin ? (
-                        <StatusBadge label="Admin" variant="brand" />
+                        <StatusBadge label="Super Admin" variant="brand" />
                       ) : (
-                        userDepartments.map((dept) => (
-                          <StatusBadge key={dept} label={dept} variant="info" />
+                        (user?.departments || []).map((d) => (
+                          <StatusBadge
+                            key={d.code || d}
+                            label={d.role_name ? `${d.name || d.code} (${d.role_name})` : (d.code || d)}
+                            variant="info"
+                          />
                         ))
                       )}
                     </div>
                   </div>
+                  <Link
+                    to="/change-password"
+                    onClick={() => setProfileOpen(false)}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+                  >
+                    <User className="h-4 w-4" />
+                    Change Password
+                  </Link>
                   <button
                     type="button"
                     onClick={handleLogout}

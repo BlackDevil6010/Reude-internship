@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
   CheckCircle2,
+  Edit3,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  ShieldOff,
   UserCheck,
   UserX,
   Users,
@@ -39,6 +43,13 @@ export default function TeamPage() {
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [resetModalEmp, setResetModalEmp] = useState(null);
+  const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const [editModalEmp, setEditModalEmp] = useState(null);
+  const [editDeptRole, setEditDeptRole] = useState({ department_code: 'SALES_MARKETING', role_code: 'DEPT_EMPLOYEE' });
+  const [activityModalEmp, setActivityModalEmp] = useState(null);
+  const [activityLogs, setActivityLogs] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(false);
   const [formState, setFormState] = useState({
     email: '',
     first_name: '',
@@ -134,6 +145,71 @@ export default function TeamPage() {
     }
   };
 
+  const handleResetPassword = async (e) => {
+    e.preventDefault();
+    if (!resetModalEmp) return;
+    setError('');
+    setSuccessMsg('');
+    try {
+      await api.post(`/admin/employees/${resetModalEmp.id}/reset-password/`, {
+        new_password: resetPasswordVal,
+        must_change_password: true,
+      });
+      setSuccessMsg(`Temporary password reset for ${resetModalEmp.email}. User must change it on next login.`);
+      setResetModalEmp(null);
+      setResetPasswordVal('');
+    } catch (err) {
+      setError(err?.message || 'Failed to reset password.');
+    }
+  };
+
+  const handleUpdateDeptRole = async (e) => {
+    e.preventDefault();
+    if (!editModalEmp) return;
+    setError('');
+    setSuccessMsg('');
+    try {
+      await api.patch(`/admin/employees/${editModalEmp.id}/`, {
+        department_code: editDeptRole.department_code,
+        role_code: editDeptRole.role_code,
+        replace_department: true,
+      });
+      setSuccessMsg(`Updated department & role for ${editModalEmp.email}.`);
+      setEditModalEmp(null);
+      fetchTeam();
+    } catch (err) {
+      setError(err?.message || 'Failed to update department/role.');
+    }
+  };
+
+  const handleRevokeMembership = async (emp, deptCode) => {
+    setError('');
+    setSuccessMsg('');
+    try {
+      await api.post(`/admin/employees/${emp.id}/revoke-membership/`, {
+        department_code: deptCode !== 'UNASSIGNED' ? deptCode : undefined,
+      });
+      setSuccessMsg(`Revoked department membership for ${emp.email}.`);
+      fetchTeam();
+    } catch (err) {
+      setError(err?.message || 'Failed to revoke membership.');
+    }
+  };
+
+  const handleViewActivity = async (emp) => {
+    setActivityModalEmp(emp);
+    setActivityLoading(true);
+    setActivityLogs([]);
+    try {
+      const res = await api.get(`/admin/employees/${emp.id}/activity/`);
+      setActivityLogs(Array.isArray(res.data) ? res.data : []);
+    } catch (err) {
+      setError(err?.message || 'Failed to load employee activity.');
+    } finally {
+      setActivityLoading(false);
+    }
+  };
+
   const availableRoles =
     roles.length > 0
       ? roles.filter((r) => r.code !== 'SUPER_ADMIN')
@@ -151,6 +227,7 @@ export default function TeamPage() {
                 Employees & Interns
               </h1>
               <StatusBadge label="Admin Only" variant="brand" />
+              <StatusBadge label={`Total: ${employees.length}`} variant="info" showDot={false} />
             </div>
             <p className="mt-1 text-sm text-gray-500">
               Provision Employees and Interns, assign department modules & roles, and manage account status
@@ -292,27 +369,76 @@ export default function TeamPage() {
                         />
                       </td>
                       <td className="py-3 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleActive(emp)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold ${
-                            active
-                              ? 'text-reude-error hover:bg-red-50'
-                              : 'text-reude-success hover:bg-green-50'
-                          }`}
-                        >
-                          {active ? (
-                            <>
-                              <UserX className="h-3.5 w-3.5" />
-                              Deactivate
-                            </>
-                          ) : (
-                            <>
-                              <UserCheck className="h-3.5 w-3.5" />
-                              Activate
-                            </>
-                          )}
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditModalEmp(emp);
+                              setEditDeptRole({
+                                department_code: deptCode !== 'UNASSIGNED' ? deptCode : 'SALES_MARKETING',
+                                role_code: primary?.role_code || 'DEPT_EMPLOYEE',
+                              });
+                            }}
+                            title="Change Department / Role"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-gray-700 hover:bg-gray-100"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            Dept/Role
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetModalEmp(emp);
+                              setResetPasswordVal('');
+                            }}
+                            title="Reset Password"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-amber-700 hover:bg-amber-50"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            Reset PW
+                          </button>
+                          {deptCode !== 'UNASSIGNED' ? (
+                            <button
+                              type="button"
+                              onClick={() => handleRevokeMembership(emp, deptCode)}
+                              title="Revoke Department Membership"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-orange-700 hover:bg-orange-50"
+                            >
+                              <ShieldOff className="h-3.5 w-3.5" />
+                              Revoke
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => handleViewActivity(emp)}
+                            title="View Employee Activity"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-blue-700 hover:bg-blue-50"
+                          >
+                            <Activity className="h-3.5 w-3.5" />
+                            Activity
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleActive(emp)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-semibold ${
+                              active
+                                ? 'text-reude-error hover:bg-red-50'
+                                : 'text-reude-success hover:bg-green-50'
+                            }`}
+                          >
+                            {active ? (
+                              <>
+                                <UserX className="h-3.5 w-3.5" />
+                                Deactivate
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck className="h-3.5 w-3.5" />
+                                Activate
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -513,6 +639,129 @@ export default function TeamPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Reset Password Modal */}
+      {resetModalEmp ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold text-reude-charcoal">Reset Password</h2>
+              <button type="button" onClick={() => setResetModalEmp(null)} className="p-1 text-gray-400 hover:bg-gray-100 rounded-lg">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 mb-3">
+              Set a temporary password for <strong>{resetModalEmp.email}</strong>. Active sessions will be revoked and they will be required to change it on next login.
+            </p>
+            <form onSubmit={handleResetPassword} className="space-y-4">
+              <input
+                type="password"
+                required
+                minLength={8}
+                placeholder="New temporary password (min 8 chars)"
+                value={resetPasswordVal}
+                onChange={(e) => setResetPasswordVal(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm"
+              />
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setResetModalEmp(null)} className="px-4 py-2 rounded-lg border border-gray-300 text-sm">Cancel</button>
+                <button type="submit" className="px-4 py-2 rounded-lg bg-reude-orange text-white text-sm font-semibold">Reset Password</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Change Department / Role Modal */}
+      {editModalEmp ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold text-reude-charcoal">Change Department & Role</h2>
+              <button type="button" onClick={() => setEditModalEmp(null)} className="p-1 text-gray-400 hover:bg-gray-100 rounded-lg">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-gray-500 mb-3">
+              Updating <strong>{editModalEmp.email}</strong>
+            </p>
+            <form onSubmit={handleUpdateDeptRole} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Department</label>
+                <select
+                  value={editDeptRole.department_code}
+                  onChange={(e) => setEditDeptRole((s) => ({ ...s, department_code: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm bg-white"
+                >
+                  {DEPARTMENT_OPTIONS.map((d) => (
+                    <option key={d.code} value={d.code}>{d.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-600 mb-1">Role</label>
+                <select
+                  value={editDeptRole.role_code}
+                  onChange={(e) => setEditDeptRole((s) => ({ ...s, role_code: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm bg-white"
+                >
+                  {availableRoles.map((r) => (
+                    <option key={r.code} value={r.code}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setEditModalEmp(null)} className="px-4 py-2 rounded-lg border border-gray-300 text-sm">Cancel</button>
+                <button type="submit" className="px-4 py-2 rounded-lg bg-reude-orange text-white text-sm font-semibold">Save Changes</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Employee Activity Modal */}
+      {activityModalEmp ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="bg-white rounded-2xl border border-gray-200 shadow-xl max-w-2xl w-full p-6 max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold text-reude-charcoal">
+                Activity Log — {activityModalEmp.email}
+              </h2>
+              <button type="button" onClick={() => setActivityModalEmp(null)} className="p-1 text-gray-400 hover:bg-gray-100 rounded-lg">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1">
+              {activityLoading ? (
+                <div className="py-10 flex justify-center"><LoadingSpinner size="md" /></div>
+              ) : activityLogs.length === 0 ? (
+                <p className="text-sm text-gray-500 py-8 text-center">No recent activity recorded for this employee.</p>
+              ) : (
+                <table className="min-w-full text-xs divide-y divide-gray-200">
+                  <thead className="bg-gray-50">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold text-gray-500">Action</th>
+                      <th className="px-3 py-2 text-left font-semibold text-gray-500">Path</th>
+                      <th className="px-3 py-2 text-left font-semibold text-gray-500">Status</th>
+                      <th className="px-3 py-2 text-left font-semibold text-gray-500">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {activityLogs.map((log) => (
+                      <tr key={log.id}>
+                        <td className="px-3 py-2 font-medium text-reude-charcoal">{log.action}</td>
+                        <td className="px-3 py-2 text-gray-500">{log.path}</td>
+                        <td className="px-3 py-2">{log.status_code}</td>
+                        <td className="px-3 py-2 text-gray-500">{new Date(log.created_at).toLocaleString()}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </div>
       ) : null}

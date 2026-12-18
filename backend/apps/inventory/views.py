@@ -4,11 +4,13 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db.models.functions import Coalesce
 from rest_framework import status, viewsets
-from rest_framework.permissions import BasePermission, SAFE_METHODS
+from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsDepartmentMember
+from apps.departments.csv_import import parse_decimal, process_csv_import
 
 from .models import Product, ProductCategory, StockTransaction
 from .serializers import (
@@ -19,33 +21,10 @@ from .serializers import (
 from .services import InsufficientStockError, record_stock_movement
 
 
-class IsInventoryOrCatalogReadOnly(BasePermission):
-    """
-    INVENTORY members and Super Admin have full access.
-    SALES_MARKETING, PROJECTS, and FINANCE members have read-only access to the product catalog.
-    """
-
-    READ_DEPTS = {"SALES_MARKETING", "PROJECTS", "FINANCE", "INVENTORY"}
-    message = "You do not have permission to access inventory catalog."
-
-    def has_permission(self, request, view):
-        user = request.user
-        if not (user and user.is_authenticated and user.is_active):
-            return False
-        if user.is_super_admin:
-            return True
-        depts = set(user.get_department_codes())
-        if "INVENTORY" in depts:
-            return True
-        if request.method in SAFE_METHODS and (depts & self.READ_DEPTS):
-            return True
-        return False
-
-
 class ProductCategoryViewSet(viewsets.ModelViewSet):
     queryset = ProductCategory.objects.select_related("parent").all()
     serializer_class = ProductCategorySerializer
-    permission_classes = [IsInventoryOrCatalogReadOnly]
+    permission_classes = [IsDepartmentMember]
     department_code = "INVENTORY"
 
     def get_queryset(self):
@@ -62,7 +41,7 @@ class ProductCategoryViewSet(viewsets.ModelViewSet):
 class ProductViewSet(viewsets.ModelViewSet):
     queryset = Product.objects.select_related("category").all()
     serializer_class = ProductSerializer
-    permission_classes = [IsInventoryOrCatalogReadOnly]
+    permission_classes = [IsDepartmentMember]
     department_code = "INVENTORY"
 
     def get_queryset(self):
@@ -90,6 +69,80 @@ class ProductViewSet(viewsets.ModelViewSet):
                 | Q(code__icontains=search)
             )
         return qs
+
+    @action(detail=False, methods=["post"], url_path="import-csv")
+    def import_csv(self, request):
+        def validate_row(row):
+            sku = row.get("sku", "")
+            name = row.get("name", "")
+            if not sku or not name:
+                raise ValueError("Both 'sku' and 'name' are required.")
+            purchase_price = parse_decimal(row.get("purchase_price", "0"), "purchase_price")
+            selling_price = parse_decimal(row.get("selling_price", "0"), "selling_price")
+            qty = parse_decimal(row.get("quantity_on_hand", "0"), "quantity_on_hand")
+            reorder = parse_decimal(row.get("reorder_level", "0"), "reorder_level")
+            is_dup = Product.objects.filter(sku__iexact=sku).exists()
+            return (
+                {
+                    "sku": sku,
+                    "code": row.get("code") or sku,
+                    "name": name,
+                    "uom": row.get("uom") or "PCS",
+                    "purchase_price": str(purchase_price),
+                    "selling_price": str(selling_price),
+                    "quantity_on_hand": str(qty),
+                    "reorder_level": str(reorder),
+                },
+                sku.lower(),
+                is_dup,
+            )
+
+        def create_row(item, user):
+            Product.objects.create(
+                sku=item["sku"],
+                code=item["code"],
+                name=item["name"],
+                uom=item["uom"],
+                purchase_price=parse_decimal(item["purchase_price"], "purchase_price"),
+                selling_price=parse_decimal(item["selling_price"], "selling_price"),
+                quantity_on_hand=parse_decimal(item["quantity_on_hand"], "quantity_on_hand"),
+                reorder_level=parse_decimal(item["reorder_level"], "reorder_level"),
+            )
+
+        return process_csv_import(
+            request,
+            required_columns=["sku", "name", "selling_price"],
+            row_validator=validate_row,
+            row_creator=create_row,
+            resource_type="Product",
+            audit_action="INVENTORY_PRODUCTS_CSV_IMPORTED",
+        )
+
+
+class CatalogOptionsView(APIView):
+    """
+    Narrowly scoped catalog reference endpoint for cross-department workflows
+    (e.g. Sales order creation): exposes ONLY id, sku, name, unit_price, and is_available.
+    Does not expose cost_price, reorder_level, or exact stock quantities.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        products = Product.objects.filter(is_active=True).order_by("name")
+        return Response(
+            [
+                {
+                    "id": str(p.id),
+                    "sku": p.sku,
+                    "name": p.name,
+                    "unit_price": str(p.selling_price),
+                    "is_available": p.quantity_on_hand > p.reserved_quantity,
+                }
+                for p in products
+            ],
+            status=status.HTTP_200_OK,
+        )
 
 
 class StockTransactionViewSet(viewsets.ModelViewSet):

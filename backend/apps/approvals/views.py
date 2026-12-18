@@ -1,6 +1,7 @@
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -62,12 +63,24 @@ class ApprovalRequestListCreateView(generics.ListCreateAPIView):
         source_dept = serializer.validated_data.get("source_department")
         target_dept = serializer.validated_data.get("target_department")
 
+        if request.user.is_super_admin:
+            resolved_source_code = source_dept.code if source_dept else None
+        else:
+            user_depts = request.user.get_department_codes()
+            if source_dept and source_dept.code not in user_depts:
+                raise PermissionDenied(
+                    "Cannot submit an approval request on behalf of another department."
+                )
+            resolved_source_code = (
+                source_dept.code if source_dept else (user_depts[0] if user_depts else None)
+            )
+
         req = submit_approval_request(
             request_type=serializer.validated_data["request_type"],
             title=serializer.validated_data["title"],
             description=serializer.validated_data.get("description", ""),
             amount=serializer.validated_data.get("amount", 0),
-            source_department_code=source_dept.code if source_dept else None,
+            source_department_code=resolved_source_code,
             target_department_code=target_dept.code if target_dept else Department.Code.FINANCE,
             reference_type=serializer.validated_data.get("reference_type", ""),
             reference_id=serializer.validated_data.get("reference_id", ""),

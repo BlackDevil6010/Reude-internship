@@ -11,7 +11,7 @@ export const DEPARTMENT_CODES = {
 };
 
 export const PORTAL_PATHS = {
-  ADMIN: '/admin/team',
+  ADMIN: '/admin/overview',
   SALES: '/sales',
   FINANCE: '/finance',
   PROJECTS: '/projects',
@@ -67,11 +67,18 @@ function extractUserRoles(user) {
     });
   }
 
+  if (Array.isArray(user.departments)) {
+    user.departments.forEach((d) => {
+      if (d?.role) roles.add(String(d.role).toUpperCase());
+    });
+  }
+
   return Array.from(roles);
 }
 
 export function getDefaultPortalPath(user) {
   if (!user) return '/login';
+  if (user.must_change_password) return '/change-password';
   const roles = extractUserRoles(user);
   if (user.is_super_admin || roles.includes('SUPER_ADMIN')) {
     return PORTAL_PATHS.ADMIN;
@@ -109,7 +116,7 @@ export function AuthProvider({ children }) {
       setUser(userData);
       return userData;
     } catch (err) {
-      if (err?.status === 401) {
+      if (err?.status === 401 || err?.status === 403) {
         clearSession();
       }
       return null;
@@ -229,6 +236,7 @@ export function AuthProvider({ children }) {
       isAuthenticated: Boolean(user && tokenStorage.getAccessToken()),
       isLoading,
       isSuperAdmin,
+      mustChangePassword: Boolean(user?.must_change_password),
       userDepartments,
       userRoles,
       login,

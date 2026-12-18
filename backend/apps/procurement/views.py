@@ -104,7 +104,7 @@ class PurchaseOrderViewSet(viewsets.ModelViewSet):
         .all()
     )
     serializer_class = PurchaseOrderSerializer
-    permission_classes = [IsInventoryOrFinanceReadOnly]
+    permission_classes = [IsDepartmentMember]
     department_code = "INVENTORY"
 
     def get_queryset(self):

@@ -10,6 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsDepartmentMember
+from apps.departments.csv_import import process_csv_import
 from apps.inventory.services import InsufficientStockError
 
 from .models import (
@@ -34,30 +35,22 @@ from .services import (
 )
 
 
-class IsSalesOrOrderCrossDeptPermission(BasePermission):
+class IsInventoryFulfillmentOnly(BasePermission):
     """
-    SALES_MARKETING and Super Admin have full access.
-    INVENTORY has read access + fulfill action.
-    FINANCE has read-only access.
+    Narrowly scoped workflow permission for Inventory fulfillment queue:
+    - INVENTORY department members can view minimal fulfillment items and fulfill confirmed orders.
+    - Super Admin has read-only oversight.
     """
 
-    message = "You do not have permission to access sales orders."
+    message = "Only Inventory members can access the fulfillment queue."
 
     def has_permission(self, request, view):
         user = request.user
         if not (user and user.is_authenticated and user.is_active):
             return False
         if user.is_super_admin:
-            return True
-        depts = set(user.get_department_codes())
-        if "SALES_MARKETING" in depts:
-            return True
-        if "INVENTORY" in depts:
-            if request.method in SAFE_METHODS or getattr(view, "action", None) == "fulfill":
-                return True
-        if "FINANCE" in depts and request.method in SAFE_METHODS:
-            return True
-        return False
+            return request.method in SAFE_METHODS
+        return "INVENTORY" in user.get_department_codes()
 
 
 class CustomerViewSet(viewsets.ModelViewSet):
@@ -138,6 +131,39 @@ class LeadViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(detail=False, methods=["post"], url_path="import-csv")
+    def import_csv(self, request):
+        def validate_row(row):
+            full_name = row.get("full_name", "")
+            email = (row.get("email") or "").lower()
+            if not full_name or not email or "@" not in email:
+                raise ValueError("Valid 'full_name' and 'email' are required.")
+            is_dup = Lead.objects.filter(email__iexact=email).exists()
+            return (
+                {
+                    "full_name": full_name,
+                    "email": email,
+                    "phone": row.get("phone", ""),
+                    "company": row.get("company", ""),
+                    "source": row.get("source") or "CSV Import",
+                    "notes": row.get("notes", ""),
+                },
+                email,
+                is_dup,
+            )
+
+        def create_row(item, user):
+            Lead.objects.create(assigned_to=user, **item)
+
+        return process_csv_import(
+            request,
+            required_columns=["full_name", "email"],
+            row_validator=validate_row,
+            row_creator=create_row,
+            resource_type="Lead",
+            audit_action="SALES_LEADS_CSV_IMPORTED",
+        )
+
 
 class OpportunityViewSet(viewsets.ModelViewSet):
     queryset = Opportunity.objects.select_related("customer", "lead", "owner").all()
@@ -167,7 +193,7 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
         .all()
     )
     serializer_class = SalesOrderSerializer
-    permission_classes = [IsSalesOrOrderCrossDeptPermission]
+    permission_classes = [IsDepartmentMember]
     department_code = "SALES_MARKETING"
 
     def get_queryset(self):
@@ -229,6 +255,96 @@ class SalesOrderViewSet(viewsets.ModelViewSet):
         data = SalesOrderSerializer(fulfilled).data
         data["low_stock_alerts"] = low_stock_alerts
         return Response(data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="workflow-status")
+    def workflow_status(self, request, pk=None):
+        """Limited fulfillment and invoice payment status for Sales without exposing Finance ledger."""
+        from apps.finance.models import Invoice
+
+        order = self.get_object()
+        invoices = list(
+            Invoice.objects.filter(sales_order_id=order.id).values(
+                "invoice_number", "status"
+            )
+        )
+        return Response(
+            {
+                "order_id": str(order.id),
+                "order_number": order.order_number,
+                "fulfillment_status": order.status,
+                "invoices": invoices,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class SalesFulfillmentQueueView(APIView):
+    """
+    Narrowly scoped cross-department workflow API for Inventory:
+    exposes ONLY SKU, product name, quantity, fulfillment status, and delivery reference.
+    No customer PII, pricing, or CRM data is exposed.
+    """
+
+    permission_classes = [IsInventoryFulfillmentOnly]
+
+    def get(self, request):
+        orders = (
+            SalesOrder.objects.filter(
+                status__in=[SalesOrder.Status.CONFIRMED, SalesOrder.Status.FULFILLED]
+            )
+            .prefetch_related("items__product")
+            .order_by("-created_at")[:100]
+        )
+        payload = [
+            {
+                "id": str(o.id),
+                "order_number": o.order_number,
+                "fulfillment_status": o.status,
+                "delivery_reference": f"SO-{o.order_number}",
+                "created_at": o.created_at,
+                "items": [
+                    {
+                        "product_id": str(item.product_id),
+                        "product_sku": item.product.sku,
+                        "product_name": item.product.name,
+                        "quantity": item.quantity,
+                    }
+                    for item in o.items.all()
+                ],
+            }
+            for o in orders
+        ]
+        return Response(payload, status=status.HTTP_200_OK)
+
+
+class SalesFulfillmentActionView(APIView):
+    """Allow Inventory to fulfill a confirmed SalesOrder via the scoped workflow endpoint."""
+
+    permission_classes = [IsInventoryFulfillmentOnly]
+
+    def post(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        order = get_object_or_404(SalesOrder, pk=pk)
+        try:
+            fulfilled, low_stock_alerts = fulfill_sales_order(
+                order=order, user=request.user
+            )
+        except (InsufficientStockError, DjangoValidationError) as exc:
+            return Response(
+                {"detail": getattr(exc, "message", str(exc))},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(
+            {
+                "id": str(fulfilled.id),
+                "order_number": fulfilled.order_number,
+                "fulfillment_status": fulfilled.status,
+                "delivery_reference": f"SO-{fulfilled.order_number}",
+                "low_stock_alerts": low_stock_alerts,
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class SalesTargetViewSet(viewsets.ModelViewSet):
