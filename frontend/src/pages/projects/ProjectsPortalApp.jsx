@@ -10,6 +10,7 @@ import {
   Flag,
   FolderKanban,
   GanttChartSquare,
+  Handshake,
   Inbox,
   LayoutDashboard,
   ListChecks,
@@ -34,6 +35,7 @@ import ProjectDetailView from './ProjectDetailView';
 import ProjectsBoardTab from './ProjectsBoardTab';
 import ReportsTab from './ReportsTab';
 import RequirementsCommentsTab from './RequirementsCommentsTab';
+import SalesConnectTab from './SalesConnectTab';
 import TasksBoardTab from './TasksBoardTab';
 import TeamWorkloadTab from './TeamWorkloadTab';
 import TimelineGanttTab from './TimelineGanttTab';
@@ -48,6 +50,7 @@ const NAV_ITEMS = [
   { to: '/projects/timeline', label: 'Timeline', icon: GanttChartSquare },
   { to: '/projects/milestones', label: 'Milestones', icon: Flag },
   { to: '/projects/material-requests', label: 'Material Requests', icon: PackagePlus },
+  { to: '/projects/sales-connect', label: 'Sales Connect', icon: Handshake },
   { to: '/projects/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/projects/reports', label: 'Reports', icon: FileBarChart2 },
 ];
@@ -450,6 +453,12 @@ export default function ProjectsPortalApp() {
               path="material-requests"
               element={
                 <MaterialRequestsTab refreshKey={refreshKey} onDataChanged={handleDataChanged} />
+              }
+            />
+            <Route
+              path="sales-connect"
+              element={
+                <SalesConnectTab refreshKey={refreshKey} onDataChanged={handleDataChanged} />
               }
             />
             <Route path="analytics" element={<AnalyticsTab refreshKey={refreshKey} />} />

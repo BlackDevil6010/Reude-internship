@@ -12,6 +12,8 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsDepartmentMember
 from apps.departments.csv_import import process_csv_import
 from apps.inventory.services import InsufficientStockError
+from apps.projects.models import SalesProjectConnectRequest
+from apps.projects.serializers import SalesProjectConnectRequestSerializer
 
 from .models import (
     Customer,
@@ -447,3 +449,97 @@ class SalesReportView(APIView):
                 "targets": targets,
             }
         )
+
+
+class SalesProjectConnectView(APIView):
+    """
+    Cross-department Project Connect endpoint for Sales & Marketing:
+    allows Sales to submit project handoff / delivery requests to Projects
+    and track their status and linked project updates.
+    """
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "SALES_MARKETING"
+
+    def get(self, request):
+        qs = SalesProjectConnectRequest.objects.select_related(
+            "project", "created_by", "handled_by"
+        ).all()
+        req_status = request.query_params.get("status")
+        priority = request.query_params.get("priority")
+        search = request.query_params.get("search")
+        if req_status:
+            qs = qs.filter(status=req_status)
+        if priority:
+            qs = qs.filter(priority=priority)
+        if search:
+            qs = qs.filter(
+                Q(request_number__icontains=search)
+                | Q(title__icontains=search)
+                | Q(client_name__icontains=search)
+                | Q(sales_order_number__icontains=search)
+                | Q(project__name__icontains=search)
+            )
+        serializer = SalesProjectConnectRequestSerializer(qs, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def post(self, request):
+        serializer = SalesProjectConnectRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save(
+            created_by=request.user,
+            status=SalesProjectConnectRequest.Status.PENDING,
+            project=None,
+            project_notes="",
+            handled_by=None,
+        )
+        return Response(
+            SalesProjectConnectRequestSerializer(instance).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+
+class SalesProjectConnectDetailView(APIView):
+    """Allow Sales to update or withdraw a PENDING Project Connect request."""
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "SALES_MARKETING"
+
+    def patch(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        instance = get_object_or_404(SalesProjectConnectRequest, pk=pk)
+        if instance.status != SalesProjectConnectRequest.Status.PENDING:
+            return Response(
+                {"detail": "Only PENDING requests can be edited by Sales."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        allowed_fields = {
+            "title",
+            "client_name",
+            "sales_order_number",
+            "priority",
+            "target_delivery_date",
+            "estimated_budget",
+            "description",
+        }
+        filtered_data = {k: v for k, v in request.data.items() if k in allowed_fields}
+        serializer = SalesProjectConnectRequestSerializer(
+            instance, data=filtered_data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, pk):
+        from django.shortcuts import get_object_or_404
+
+        instance = get_object_or_404(SalesProjectConnectRequest, pk=pk)
+        if instance.status != SalesProjectConnectRequest.Status.PENDING:
+            return Response(
+                {"detail": "Only PENDING requests can be deleted by Sales."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        instance.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+

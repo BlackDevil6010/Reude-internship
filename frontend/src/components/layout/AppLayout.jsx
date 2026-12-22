@@ -79,6 +79,7 @@ const BREADCRUMB_LABELS = {
   team: 'Employees & Interns',
   intelligence: 'Growth Intelligence',
   sales: 'Sales & Marketing',
+  'project-connect': 'Project Connect',
   finance: 'Finance Portal',
   projects: 'Project Management',
   inventory: 'Inventory Management',

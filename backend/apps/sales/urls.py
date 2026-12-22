@@ -9,6 +9,8 @@ from .views import (
     SalesFulfillmentActionView,
     SalesFulfillmentQueueView,
     SalesOrderViewSet,
+    SalesProjectConnectDetailView,
+    SalesProjectConnectView,
     SalesReportView,
     SalesTargetViewSet,
 )
@@ -28,6 +30,12 @@ urlpatterns = [
         "fulfillment-queue/<uuid:pk>/fulfill/",
         SalesFulfillmentActionView.as_view(),
         name="sales-fulfillment-action",
+    ),
+    path("project-connect/", SalesProjectConnectView.as_view(), name="sales-project-connect"),
+    path(
+        "project-connect/<uuid:pk>/",
+        SalesProjectConnectDetailView.as_view(),
+        name="sales-project-connect-detail",
     ),
     path("", include(router.urls)),
 ]

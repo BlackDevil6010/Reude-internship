@@ -24,6 +24,7 @@ from .models import (
     ProjectMember,
     ProjectRequirement,
     ProjectTimeline,
+    SalesProjectConnectRequest,
     Task,
     TaskComment,
 )
@@ -38,6 +39,7 @@ from .serializers import (
     ProjectRequirementSerializer,
     ProjectSerializer,
     ProjectTimelineSerializer,
+    SalesProjectConnectRequestSerializer,
     TaskCommentSerializer,
     TaskSerializer,
 )
@@ -622,3 +624,36 @@ class ProjectMaterialRequestViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(requested_by=self.request.user)
+
+
+class SalesProjectConnectViewSet(viewsets.ModelViewSet):
+    """Manage incoming Sales-to-Projects handoff requests in the Projects portal."""
+
+    serializer_class = SalesProjectConnectRequestSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+    http_method_names = ["get", "patch", "put", "head", "options"]
+
+    def get_queryset(self):
+        qs = SalesProjectConnectRequest.objects.select_related(
+            "project", "created_by", "handled_by"
+        ).all()
+        req_status = self.request.query_params.get("status")
+        priority = self.request.query_params.get("priority")
+        search = self.request.query_params.get("search")
+        if req_status:
+            qs = qs.filter(status=req_status)
+        if priority:
+            qs = qs.filter(priority=priority)
+        if search:
+            qs = qs.filter(
+                Q(request_number__icontains=search)
+                | Q(title__icontains=search)
+                | Q(client_name__icontains=search)
+                | Q(sales_order_number__icontains=search)
+                | Q(project__name__icontains=search)
+            )
+        return qs
+
+    def perform_update(self, serializer):
+        serializer.save(handled_by=self.request.user)
+

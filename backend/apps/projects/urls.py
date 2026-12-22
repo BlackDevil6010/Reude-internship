@@ -13,6 +13,7 @@ from .views import (
     ProjectsGanttView,
     ProjectsReportsView,
     ProjectsWorkloadView,
+    SalesProjectConnectViewSet,
     TaskViewSet,
 )
 
@@ -33,6 +34,11 @@ router.register(
     "material-requests",
     ProjectMaterialRequestViewSet,
     basename="project-material-request",
+)
+router.register(
+    "sales-connect",
+    SalesProjectConnectViewSet,
+    basename="project-sales-connect",
 )
 router.register("", ProjectViewSet, basename="project")
 

@@ -12,7 +12,7 @@ import {
   GrowthIntelligencePage,
   TeamPage,
 } from './pages/admin';
-import { SalesDashboardPage } from './pages/sales';
+import { SalesDashboardPage, SalesProjectConnectPage } from './pages/sales';
 import { FinanceDashboardPage } from './pages/finance';
 import { ProjectsDashboardPage, ProjectsPortalApp } from './pages/projects';
 import InventoryInternApp from './pages/inventory/intern/InventoryInternApp';
@@ -96,6 +96,16 @@ export default function App() {
                   allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}
                 >
                   <SalesDashboardPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sales/project-connect"
+              element={
+                <ProtectedRoute
+                  allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}
+                >
+                  <SalesProjectConnectPage />
                 </ProtectedRoute>
               }
             />

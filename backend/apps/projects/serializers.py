@@ -11,6 +11,7 @@ from .models import (
     ProjectMember,
     ProjectRequirement,
     ProjectTimeline,
+    SalesProjectConnectRequest,
     Task,
     TaskComment,
 )
@@ -332,3 +333,48 @@ class ProjectMaterialRequestSerializer(serializers.ModelSerializer):
         if value <= Decimal("0.00"):
             raise serializers.ValidationError("Quantity must be greater than zero.")
         return value
+
+
+class SalesProjectConnectRequestSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source="project.name", read_only=True, default=None)
+    project_code = serializers.CharField(source="project.code", read_only=True, default=None)
+    created_by_email = serializers.EmailField(
+        source="created_by.email", read_only=True, default=None
+    )
+    handled_by_email = serializers.EmailField(
+        source="handled_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SalesProjectConnectRequest
+        fields = [
+            "id",
+            "request_number",
+            "title",
+            "client_name",
+            "sales_order_number",
+            "priority",
+            "status",
+            "target_delivery_date",
+            "estimated_budget",
+            "description",
+            "project",
+            "project_name",
+            "project_code",
+            "project_notes",
+            "created_by",
+            "created_by_email",
+            "handled_by",
+            "handled_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "request_number",
+            "created_by",
+            "handled_by",
+            "created_at",
+            "updated_at",
+        ]
+

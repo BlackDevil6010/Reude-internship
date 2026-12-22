@@ -29,6 +29,7 @@ from apps.projects.models import (
 urlpatterns = [
     path("api/auth/", include("apps.authentication.urls")),
     path("api/projects/", include("apps.projects.urls")),
+    path("api/sales/", include("apps.sales.urls")),
 ]
 
 
@@ -407,3 +408,101 @@ class ProjectsAppTests(TestCase):
             APIClient().get("/api/projects/material-requests/").status_code,
             status.HTTP_401_UNAUTHORIZED,
         )
+
+    def test_sales_project_connect_workflow_and_rbac(self):
+        sales_dept = Department.objects.get(code=Department.Code.SALES_MARKETING)
+        sales_user = self._make_user(
+            "sales.connect@reudetech.com", sales_dept, self.emp_role, "EMP-SLS-C1"
+        )
+        project = Project.objects.create(
+            name="Acme Enterprise Rollout",
+            department=self.projects_dept,
+            manager=self.proj_mgr,
+            created_by=self.proj_mgr,
+        )
+
+        sales_client = self._client_for(sales_user)
+        pm_client = self._client_for(self.proj_mgr)
+        fin_client = self._client_for(self.fin_user)
+
+        # 1) Sales submits a Project Connect handoff
+        create_res = sales_client.post(
+            "/api/sales/project-connect/",
+            {
+                "title": "Acme CRM Implementation",
+                "client_name": "Acme Corp",
+                "sales_order_number": "SO-2026-042",
+                "priority": "HIGH",
+                "estimated_budget": "25000.00",
+                "description": "Full CRM onboarding and data migration",
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        req_id = create_res.data["id"]
+        self.assertTrue(create_res.data["request_number"].startswith("SPR-"))
+        self.assertEqual(create_res.data["status"], "PENDING")
+
+        # 2) Sales can edit a PENDING handoff
+        patch_sales_res = sales_client.patch(
+            f"/api/sales/project-connect/{req_id}/",
+            {"priority": "URGENT"},
+            format="json",
+        )
+        self.assertEqual(patch_sales_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_sales_res.data["priority"], "URGENT")
+
+        # 3) Projects can view and accept/link the handoff
+        proj_list_res = pm_client.get("/api/projects/sales-connect/")
+        self.assertEqual(proj_list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(proj_list_res.data["count"], 1)
+
+        proj_update_res = pm_client.patch(
+            f"/api/projects/sales-connect/{req_id}/",
+            {
+                "status": "ACCEPTED",
+                "project": str(project.id),
+                "project_notes": "Accepted and linked to Acme Enterprise Rollout.",
+            },
+            format="json",
+        )
+        self.assertEqual(proj_update_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(proj_update_res.data["status"], "ACCEPTED")
+        self.assertEqual(proj_update_res.data["project_name"], "Acme Enterprise Rollout")
+
+        # 4) Sales sees the updated status & linked project, and cannot edit once non-PENDING
+        sales_list_res = sales_client.get("/api/sales/project-connect/")
+        self.assertEqual(sales_list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(sales_list_res.data[0]["status"], "ACCEPTED")
+        self.assertEqual(
+            sales_list_res.data[0]["project_notes"],
+            "Accepted and linked to Acme Enterprise Rollout.",
+        )
+
+        locked_res = sales_client.patch(
+            f"/api/sales/project-connect/{req_id}/",
+            {"title": "Should Fail"},
+            format="json",
+        )
+        self.assertEqual(locked_res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        # 5) Strict RBAC: Sales cannot access /api/projects/sales-connect/,
+        #    Projects cannot access /api/sales/project-connect/,
+        #    Finance cannot access either.
+        self.assertEqual(
+            sales_client.get("/api/projects/sales-connect/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            pm_client.get("/api/sales/project-connect/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            fin_client.get("/api/sales/project-connect/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        self.assertEqual(
+            fin_client.get("/api/projects/sales-connect/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+

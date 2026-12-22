@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import {
   ArrowRight,
   DollarSign,
+  FolderKanban,
   Megaphone,
   ShoppingCart,
   Target,
@@ -111,6 +112,7 @@ export default function SalesDashboardPage() {
       : targets;
 
   const quickLinks = [
+    { to: '/sales/project-connect', label: 'Project Connect', icon: FolderKanban },
     { to: '/sales/leads', label: 'Leads Pipeline', icon: Users },
     { to: '/sales/customers', label: 'Customers', icon: Users },
     { to: '/sales/opportunities', label: 'Opportunities', icon: TrendingUp },

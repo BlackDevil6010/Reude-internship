@@ -455,3 +455,88 @@ class ProjectMaterialRequest(models.Model):
 
     def __str__(self):
         return f"{self.request_number} - {self.product_sku} x {self.quantity} ({self.status})"
+
+
+def _generate_sales_connect_number() -> str:
+    date_part = timezone.localdate().strftime("%Y%m%d")
+    short_uuid = uuid.uuid4().hex[:6].upper()
+    return f"SPR-{date_part}-{short_uuid}"
+
+
+class SalesProjectConnectRequest(models.Model):
+    """Cross-department project handoff / delivery request from Sales to Projects."""
+
+    class Priority(models.TextChoices):
+        LOW = "LOW", "Low"
+        MEDIUM = "MEDIUM", "Medium"
+        HIGH = "HIGH", "High"
+        URGENT = "URGENT", "Urgent"
+
+    class Status(models.TextChoices):
+        PENDING = "PENDING", "Pending"
+        IN_REVIEW = "IN_REVIEW", "In Review"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        IN_PROGRESS = "IN_PROGRESS", "In Progress"
+        COMPLETED = "COMPLETED", "Completed"
+        REJECTED = "REJECTED", "Rejected"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    request_number = models.CharField(
+        max_length=40, unique=True, db_index=True, blank=True
+    )
+    title = models.CharField(max_length=200)
+    client_name = models.CharField(max_length=200)
+    sales_order_number = models.CharField(max_length=64, blank=True, db_index=True)
+    priority = models.CharField(
+        max_length=20,
+        choices=Priority.choices,
+        default=Priority.MEDIUM,
+        db_index=True,
+    )
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    target_delivery_date = models.DateField(null=True, blank=True, db_index=True)
+    estimated_budget = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True
+    )
+    description = models.TextField(blank=True)
+    project = models.ForeignKey(
+        Project,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="sales_connect_requests",
+    )
+    project_notes = models.TextField(blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_sales_project_connect_requests",
+    )
+    handled_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="handled_sales_project_connect_requests",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def save(self, *args, **kwargs):
+        if not self.request_number:
+            self.request_number = _generate_sales_connect_number()
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.request_number} - {self.client_name}: {self.title} ({self.status})"
+
