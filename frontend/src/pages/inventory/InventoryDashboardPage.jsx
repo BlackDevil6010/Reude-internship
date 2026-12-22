@@ -5,8 +5,10 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Boxes,
+  CalendarDays,
   DollarSign,
   Package,
+  ShoppingCart,
   Truck,
 } from 'lucide-react';
 import {
@@ -129,6 +131,8 @@ export default function InventoryDashboardPage() {
   ].filter((d) => d.value > 0);
 
   const quickLinks = [
+    { to: '/inventory/planning', label: 'Stock Planning & MRP', icon: CalendarDays },
+    { to: '/inventory/sales-connect', label: 'Sales Connect', icon: ShoppingCart },
     { to: '/inventory/products', label: 'Products & Categories', icon: Boxes },
     { to: '/inventory/movements', label: 'Stock Movements', icon: ArrowLeftRight },
     { to: '/inventory/suppliers', label: 'Suppliers', icon: Truck },

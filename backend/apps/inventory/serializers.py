@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Product, ProductCategory, StockTransaction
+from .models import DailyStockSnapshot, Product, ProductCategory, StockTransaction
 
 
 class ProductCategorySerializer(serializers.ModelSerializer):
@@ -80,3 +80,31 @@ class StockTransactionSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "performed_by", "created_at", "updated_at"]
+
+
+class DailyStockSnapshotSerializer(serializers.ModelSerializer):
+    product_sku = serializers.CharField(source="product.sku", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    captured_by_email = serializers.EmailField(
+        source="captured_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = DailyStockSnapshot
+        fields = [
+            "id",
+            "product",
+            "product_sku",
+            "product_name",
+            "snapshot_date",
+            "opening_stock",
+            "stock_in",
+            "stock_out",
+            "closing_stock",
+            "notes",
+            "captured_by",
+            "captured_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "captured_by", "created_at", "updated_at"]

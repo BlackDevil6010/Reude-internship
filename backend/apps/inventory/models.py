@@ -130,3 +130,49 @@ class StockTransaction(models.Model):
 
     def __str__(self):
         return f"{self.tx_type} {self.quantity} of {self.product.sku}"
+
+
+class DailyStockSnapshot(models.Model):
+    """End-of-day stock snapshot per product for daily/weekly planning."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="daily_snapshots",
+    )
+    snapshot_date = models.DateField(db_index=True)
+    opening_stock = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    stock_in = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    stock_out = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    closing_stock = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    notes = models.TextField(blank=True)
+    captured_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="daily_stock_snapshots",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-snapshot_date", "product__sku"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["product", "snapshot_date"],
+                name="unique_daily_stock_snapshot_product_date",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.product.sku} @ {self.snapshot_date} (close: {self.closing_stock})"

@@ -15,7 +15,7 @@ import {
 import { SalesDashboardPage } from './pages/sales';
 import { FinanceDashboardPage } from './pages/finance';
 import { ProjectsDashboardPage } from './pages/projects';
-import { InventoryDashboardPage } from './pages/inventory';
+import InventoryInternApp from './pages/inventory/intern/InventoryInternApp';
 import { CommunicationsPage } from './pages/communications';
 
 function RootRedirect() {
@@ -115,18 +115,20 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
-            <Route
-              path="/inventory"
-              element={
-                <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.INVENTORY]}>
-                  <InventoryDashboardPage />
-                </ProtectedRoute>
-              }
-            />
 
             {/* Internal Communications (all authenticated users) */}
             <Route path="/communications" element={<CommunicationsPage />} />
           </Route>
+
+          {/* Full Reude_Intern Inventory Portal (has its own Sidebar, TopHeader, Footer) */}
+          <Route
+            path="/inventory/*"
+            element={
+              <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.INVENTORY]}>
+                <InventoryInternApp />
+              </ProtectedRoute>
+            }
+          />
 
           {/* Root & Catch-all */}
           <Route path="/" element={<RootRedirect />} />
