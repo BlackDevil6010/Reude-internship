@@ -36,26 +36,52 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-center bg-gradient-to-br from-reude-bg via-white to-reude-orange-light/40 px-4 py-12 sm:px-6 lg:px-8">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="flex justify-center">
-          <img
-            src="/logo.png"
-            alt="REUDE TECHNOLOGIES"
-            className="h-16 w-16 rounded-2xl bg-white p-2 shadow-md border border-gray-200/80 object-contain"
-          />
-        </div>
-        <h1 className="mt-4 text-center text-2xl font-bold tracking-tight text-reude-charcoal">
-          Reude Technologies
-        </h1>
-        <p className="mt-1 text-center text-sm text-gray-500">
-          Enterprise Workspace — Sign in to your portal
-        </p>
+    <div className="relative min-h-screen flex flex-col justify-center overflow-hidden bg-slate-950 px-4 py-12 sm:px-6 lg:px-8">
+      {/* Ambient gradient mesh & glowing orbs for glassmorphism depth */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -top-40 -left-32 h-[28rem] w-[28rem] rounded-full bg-reude-orange/30 blur-[120px]" />
+        <div className="absolute top-1/3 -right-32 h-[26rem] w-[26rem] rounded-full bg-amber-500/20 blur-[120px]" />
+        <div className="absolute -bottom-40 left-1/3 h-[26rem] w-[26rem] rounded-full bg-indigo-500/25 blur-[130px]" />
+        <div
+          className="absolute inset-0 opacity-[0.07]"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 1px 1px, rgba(255,255,255,0.6) 1px, transparent 0)',
+            backgroundSize: '28px 28px',
+          }}
+        />
       </div>
 
-      <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
-        <div className="bg-white py-8 px-6 shadow-lg shadow-gray-200/60 rounded-2xl border border-gray-200/90 sm:px-10 relative overflow-hidden">
-          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-reude-orange via-reude-orange-dark to-reude-orange" />
+      <div className="relative z-10 sm:mx-auto sm:w-full sm:max-w-md">
+        {/* Frosted glass brand header */}
+        <div className="flex flex-col items-center">
+          <div className="p-2.5 rounded-2xl bg-white/90 backdrop-blur-md shadow-xl shadow-black/30 ring-1 ring-white/40">
+            <img
+              src="/logo.png"
+              alt="REUDE TECHNOLOGIES"
+              className="h-12 w-12 object-contain"
+            />
+          </div>
+          <h1 className="mt-5 text-center text-3xl font-bold tracking-tight text-white drop-shadow-sm">
+            Reude Technologies
+          </h1>
+          <p className="mt-1.5 text-center text-sm text-slate-300">
+            Enterprise Workspace — Sign in to your portal
+          </p>
+        </div>
+
+        {/* Glassmorphism card */}
+        <div className="mt-8 relative rounded-3xl bg-white/[0.08] backdrop-blur-2xl border border-white/20 p-7 sm:p-10 shadow-[0_24px_80px_-12px_rgba(0,0,0,0.65)] overflow-hidden">
+          {/* Top specular highlight */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-reude-orange/90 to-transparent"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 h-48 w-48 rounded-full bg-white/10 blur-2xl"
+          />
+
           {error ? (
             <ErrorAlert
               title="Sign-in Failed"
@@ -65,26 +91,28 @@ export default function LoginPage() {
             />
           ) : null}
 
-          <form onSubmit={handleSubmit} className="space-y-5">
+          <form onSubmit={handleSubmit} className="relative space-y-5">
             <div>
               <label
                 htmlFor="email"
-                className="block text-sm font-medium text-reude-charcoal"
+                className="block text-sm font-medium text-slate-200"
               >
                 Work Email
               </label>
               <div className="mt-1.5 relative">
-                <Mail className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Mail className="h-4 w-4 text-slate-300/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="email"
                   name="email"
                   type="email"
-                  autoComplete="email"
+                  autoComplete="username"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@reude.com"
-                  className="block w-full pl-10 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm text-reude-charcoal placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-reude-orange focus:border-reude-orange"
+                  placeholder="name@reudetechnologies.com"
+                  className="block w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-white/10 border border-white/20 text-sm text-white placeholder:text-slate-400 backdrop-blur-md transition-all focus:outline-none focus:bg-white/15 focus:ring-2 focus:ring-reude-orange/50 focus:border-reude-orange"
                 />
               </div>
             </div>
@@ -93,34 +121,35 @@ export default function LoginPage() {
               <div className="flex items-center justify-between">
                 <label
                   htmlFor="password"
-                  className="block text-sm font-medium text-reude-charcoal"
+                  className="block text-sm font-medium text-slate-200"
                 >
                   Password
                 </label>
                 <Link
                   to="/forgot-password"
-                  className="text-xs font-medium text-reude-orange hover:text-reude-orange-dark"
+                  className="text-xs font-medium text-amber-300 hover:text-amber-200 transition-colors"
                 >
                   Forgot password?
                 </Link>
               </div>
               <div className="mt-1.5 relative">
-                <Lock className="h-4 w-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Lock className="h-4 w-4 text-slate-300/80 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   id="password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  enterKeyHint="done"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="block w-full pl-10 pr-10 py-2.5 rounded-lg border border-gray-300 text-sm text-reude-charcoal placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-reude-orange focus:border-reude-orange"
+                  className="block w-full pl-10 pr-10 py-2.5 rounded-xl bg-white/10 border border-white/20 text-sm text-white placeholder:text-slate-400 backdrop-blur-md transition-all focus:outline-none focus:bg-white/15 focus:ring-2 focus:ring-reude-orange/50 focus:border-reude-orange"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-300 hover:text-white transition-colors"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? (
@@ -135,7 +164,7 @@ export default function LoginPage() {
             <button
               type="submit"
               disabled={submitting}
-              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-reude-orange hover:bg-reude-orange-dark text-white font-semibold text-sm shadow-sm transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+              className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-reude-orange to-amber-500 hover:from-reude-orange-dark hover:to-reude-orange text-white font-semibold text-sm shadow-lg shadow-reude-orange/30 hover:shadow-reude-orange/50 transition-all duration-200 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {submitting ? (
                 <>
@@ -149,7 +178,7 @@ export default function LoginPage() {
           </form>
         </div>
 
-        <p className="mt-6 text-center text-xs text-gray-500">
+        <p className="mt-6 text-center text-xs text-slate-400">
           Access is strictly provisioned by REUDE TECHNOLOGIES Administration.
         </p>
       </div>
