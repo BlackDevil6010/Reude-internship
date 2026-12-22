@@ -18,6 +18,7 @@ from apps.inventory.models import (
     StockTransaction,
 )
 from apps.procurement.models import PurchaseRequest
+from apps.projects.models import Project, ProjectMaterialRequest
 from apps.sales.models import Customer, SalesOrder, SalesOrderItem
 
 urlpatterns = [
@@ -239,3 +240,154 @@ class InventoryPlanningTests(TestCase):
         self.assertEqual(Decimal(item["recent_out_30d"]), Decimal("3.00"))
         self.assertEqual(Decimal(item["shortfall"]), Decimal("10.00"))
         self.assertEqual(Decimal(item["recommended_reorder"]), Decimal("12.00"))
+
+    def test_project_material_requests_connector_and_privacy(self):
+        projects_dept = Department.objects.get(code=Department.Code.PROJECTS)
+        proj_user = self._make_user(
+            "proj.emp@reudetech.com", projects_dept, self.emp_role, "EMP-PRJ1"
+        )
+        project = Project.objects.create(
+            name="Lunar Lander",
+            description="Confidential client contract details",
+            department=projects_dept,
+            manager=proj_user,
+            budget_allocated=Decimal("500000.00"),
+            created_by=proj_user,
+        )
+        mat_req = ProjectMaterialRequest.objects.create(
+            project=project,
+            product_sku="THR-001",
+            product_name="Ion Thruster Nozzle",
+            quantity=Decimal("4.00"),
+            needed_by=timezone.localdate(),
+            notes="Confidential internal project note",
+            requested_by=proj_user,
+        )
+
+        # Non-INVENTORY departments (including PROJECTS, SALES, FINANCE) get 403
+        for non_inv_user in (proj_user, self.sales_user, self.fin_user):
+            client = self._client_for(non_inv_user)
+            self.assertEqual(
+                client.get("/api/inventory/project-requests/").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            self.assertEqual(
+                client.post(
+                    f"/api/inventory/project-requests/{mat_req.id}/reserve/",
+                    {},
+                    format="json",
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            self.assertEqual(
+                client.post(
+                    f"/api/inventory/project-requests/{mat_req.id}/issue/",
+                    {},
+                    format="json",
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        inv_client = self._client_for(self.inv_user)
+
+        # GET /api/inventory/project-requests/ exposes ONLY allowed fields
+        list_res = inv_client.get("/api/inventory/project-requests/")
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_res.data), 1)
+        expected_keys = {
+            "id",
+            "request_number",
+            "project_name",
+            "product_sku",
+            "product_name",
+            "quantity",
+            "needed_by",
+            "status",
+            "created_at",
+        }
+        self.assertEqual(set(list_res.data[0].keys()), expected_keys)
+        self.assertEqual(list_res.data[0]["project_name"], "Lunar Lander")
+        self.assertEqual(list_res.data[0]["status"], ProjectMaterialRequest.Status.PENDING)
+
+        # Reserve stock atomically
+        reserve_res = inv_client.post(
+            f"/api/inventory/project-requests/{mat_req.id}/reserve/",
+            {},
+            format="json",
+        )
+        self.assertEqual(reserve_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(reserve_res.data.keys()), expected_keys)
+        self.assertEqual(reserve_res.data["status"], ProjectMaterialRequest.Status.RESERVED)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("20.00"))
+        self.assertEqual(self.product.reserved_quantity, Decimal("9.00"))
+        self.assertTrue(
+            StockTransaction.objects.filter(
+                product=self.product,
+                tx_type=StockTransaction.TxType.RESERVE,
+                reference_type="ProjectMaterialRequest",
+                reference_id=str(mat_req.id),
+                quantity=Decimal("4.00"),
+            ).exists()
+        )
+
+        # Re-reserving a RESERVED request fails with 400
+        self.assertEqual(
+            inv_client.post(
+                f"/api/inventory/project-requests/{mat_req.id}/reserve/",
+                {},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Issue stock atomically
+        issue_res = inv_client.post(
+            f"/api/inventory/project-requests/{mat_req.id}/issue/",
+            {},
+            format="json",
+        )
+        self.assertEqual(issue_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(set(issue_res.data.keys()), expected_keys)
+        self.assertEqual(issue_res.data["status"], ProjectMaterialRequest.Status.ISSUED)
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("16.00"))
+        self.assertEqual(self.product.reserved_quantity, Decimal("5.00"))
+        self.assertTrue(
+            StockTransaction.objects.filter(
+                product=self.product,
+                tx_type=StockTransaction.TxType.OUT,
+                reference_type="ProjectMaterialRequest",
+                reference_id=str(mat_req.id),
+                quantity=Decimal("4.00"),
+            ).exists()
+        )
+
+        # Re-issuing an ISSUED request fails with 400
+        self.assertEqual(
+            inv_client.post(
+                f"/api/inventory/project-requests/{mat_req.id}/issue/",
+                {},
+                format="json",
+            ).status_code,
+            status.HTTP_400_BAD_REQUEST,
+        )
+
+        # Insufficient stock rolls back cleanly
+        over_req = ProjectMaterialRequest.objects.create(
+            project=project,
+            product_sku="THR-001",
+            product_name="Ion Thruster Nozzle",
+            quantity=Decimal("999.00"),
+            requested_by=proj_user,
+        )
+        fail_res = inv_client.post(
+            f"/api/inventory/project-requests/{over_req.id}/reserve/",
+            {},
+            format="json",
+        )
+        self.assertEqual(fail_res.status_code, status.HTTP_400_BAD_REQUEST)
+        over_req.refresh_from_db()
+        self.assertEqual(over_req.status, ProjectMaterialRequest.Status.PENDING)

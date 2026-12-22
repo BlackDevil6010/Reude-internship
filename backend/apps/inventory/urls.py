@@ -7,6 +7,8 @@ from .views import (
     DailyStockSnapshotCreateView,
     DemandPlanningView,
     InventoryDashboardView,
+    InventoryProjectRequestActionView,
+    InventoryProjectRequestsView,
     InventoryReportView,
     ProductCategoryViewSet,
     ProductViewSet,
@@ -27,5 +29,18 @@ urlpatterns = [
     path("planning/daily-stock/snapshot/", DailyStockSnapshotCreateView.as_view(), name="inventory-planning-daily-stock-snapshot"),
     path("planning/weekly-stock/", WeeklyStockPlanningView.as_view(), name="inventory-planning-weekly-stock"),
     path("planning/demand/", DemandPlanningView.as_view(), name="inventory-planning-demand"),
+    path("project-requests/", InventoryProjectRequestsView.as_view(), name="inventory-project-requests"),
+    path(
+        "project-requests/<uuid:pk>/reserve/",
+        InventoryProjectRequestActionView.as_view(),
+        {"action_type": "reserve"},
+        name="inventory-project-request-reserve",
+    ),
+    path(
+        "project-requests/<uuid:pk>/issue/",
+        InventoryProjectRequestActionView.as_view(),
+        {"action_type": "issue"},
+        name="inventory-project-request-issue",
+    ),
     path("", include(router.urls)),
 ]

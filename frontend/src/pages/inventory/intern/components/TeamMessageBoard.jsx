@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
+  fetchTeamHubMessages,
+  postTeamHubMessage,
   addTeamMessage,
   addMessageReply,
   toggleMessageStatus,
@@ -73,6 +75,10 @@ export default function TeamMessageBoard({
   const [replyingTo, setReplyingTo] = useState(null);
   const [replyBody, setReplyBody] = useState('');
 
+  useEffect(() => {
+    dispatch(fetchTeamHubMessages());
+  }, [dispatch]);
+
   const filteredMessages = useMemo(() => {
     return teamMessages.filter(m => {
       const matchChan = channelFilter === 'ALL' || m.channel === channelFilter || m.channel === 'GENERAL';
@@ -81,10 +87,10 @@ export default function TeamMessageBoard({
     });
   }, [teamMessages, channelFilter, statusFilter]);
 
-  const handlePost = (e) => {
+  const handlePost = async (e) => {
     e.preventDefault();
     if (!body.trim()) return;
-    dispatch(addTeamMessage({
+    const msgPayload = {
       channel: channelFilter === 'ALL' ? selectedChannel : channelFilter,
       senderDept,
       senderName: senderDept === 'INVENTORY'
@@ -97,7 +103,13 @@ export default function TeamMessageBoard({
       priority,
       subject: subject.trim() || `${DEPT_STYLE[senderDept]?.label || senderDept} Update`,
       body: body.trim()
-    }));
+    };
+    try {
+      await dispatch(postTeamHubMessage(msgPayload)).unwrap();
+    } catch {
+      // Offline fallback: store message locally
+      dispatch(addTeamMessage(msgPayload));
+    }
     setSubject('');
     setBody('');
     setSku('');

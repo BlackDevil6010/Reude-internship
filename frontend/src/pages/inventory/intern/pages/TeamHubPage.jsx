@@ -1,9 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { adjustStock } from '../redux/slices/productsSlice.js';
 import { addMovement } from '../redux/slices/inventory.js';
 import { logActivity } from '../redux/slices/historySlice.js';
 import {
+  fetchTeamHubMessages,
+  fetchSalesFulfillmentQueue,
+  fetchProjectRequests,
   addPurchaseRequest,
   updatePurchaseRequestStatus,
   addTeamMessage
@@ -53,6 +56,12 @@ export default function TeamHubPage({ onNavigate }) {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
+
+  useEffect(() => {
+    dispatch(fetchTeamHubMessages());
+    dispatch(fetchSalesFulfillmentQueue());
+    dispatch(fetchProjectRequests());
+  }, [dispatch]);
 
   const demand = useMemo(
     () => computeDemandReport(products, salesOrders, projectRequests, purchaseRequests, movements),

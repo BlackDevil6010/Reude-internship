@@ -1,6 +1,16 @@
 from django.contrib import admin
 
-from .models import Milestone, Project, ProjectMember, Task, TaskComment
+from .models import (
+    Milestone,
+    Project,
+    ProjectClientRequest,
+    ProjectComment,
+    ProjectMember,
+    ProjectRequirement,
+    ProjectTimeline,
+    Task,
+    TaskComment,
+)
 
 
 @admin.register(Project)
@@ -32,3 +42,27 @@ class TaskAdmin(admin.ModelAdmin):
 @admin.register(TaskComment)
 class TaskCommentAdmin(admin.ModelAdmin):
     list_display = ("task", "author", "created_at")
+
+
+@admin.register(ProjectRequirement)
+class ProjectRequirementAdmin(admin.ModelAdmin):
+    list_display = ("project", "title", "is_completed", "order")
+    list_filter = ("is_completed",)
+
+
+@admin.register(ProjectComment)
+class ProjectCommentAdmin(admin.ModelAdmin):
+    list_display = ("project", "author", "created_at")
+
+
+@admin.register(ProjectTimeline)
+class ProjectTimelineAdmin(admin.ModelAdmin):
+    list_display = ("project", "phase_name", "start_date", "end_date", "status", "progress")
+    list_filter = ("status",)
+
+
+@admin.register(ProjectClientRequest)
+class ProjectClientRequestAdmin(admin.ModelAdmin):
+    list_display = ("title", "client_name", "priority", "status", "project", "created_at")
+    list_filter = ("status", "priority")
+    search_fields = ("title", "client_name")

@@ -67,19 +67,254 @@ const makeCode = (prefix) => {
   return `${prefix}-${ymd}-${rand}`;
 };
 
+const extractList = (data) => {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.results)) return data.results;
+  if (Array.isArray(data?.data)) return data.data;
+  return [];
+};
+
+const normalizeSalesQueueOrder = (o) => {
+  const items = Array.isArray(o.items) ? o.items : [];
+  const first = items[0] || {};
+  const totalQty = items.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
+  const rawStatus = String(o.fulfillment_status || o.status || 'CONFIRMED').toUpperCase();
+  const status = rawStatus === 'CONFIRMED' ? 'PENDING' : rawStatus;
+
+  return {
+    id: o.id,
+    orderNumber: o.order_number || o.orderNumber || String(o.id),
+    customerRef: o.delivery_reference || o.order_number || 'Sales Order',
+    salesRep: 'Sales Team',
+    productId: first.product_id || first.product_sku || '',
+    sku: String(first.product_sku || '').toUpperCase(),
+    productName:
+      items.length > 1
+        ? `${first.product_name || first.product_sku || ''} (+${items.length - 1} more)`
+        : (first.product_name || first.product_sku || ''),
+    quantity: totalQty || Number(o.quantity) || 1,
+    items,
+    priority: o.priority || 'MEDIUM',
+    dueDate: o.due_date || (o.created_at ? String(o.created_at).slice(0, 10) : ''),
+    status,
+    deliveryReference: o.delivery_reference || '',
+    notes: o.notes || '',
+    fromBackend: true,
+    createdAt: o.created_at || new Date().toISOString(),
+    updatedAt: o.created_at || new Date().toISOString()
+  };
+};
+
+const normalizeProjectRequest = (r) => {
+  const sku = String(r.product_sku || r.sku || '').toUpperCase();
+  const reqNum = r.request_number || r.requestNumber || String(r.id);
+  const codeFromReq = reqNum.includes('-') ? reqNum.split('-').slice(0, 2).join('-') : reqNum;
+  return {
+    id: r.id,
+    requestNumber: reqNum,
+    projectCode: String(r.project_code || codeFromReq || 'PRJ').toUpperCase(),
+    projectName: r.project_name || r.projectName || 'Project Request',
+    projectManager: r.project_manager || 'Project Team',
+    productId: r.product_id || sku,
+    sku,
+    productName: r.product_name || r.productName || sku,
+    quantity: Math.max(1, Number(r.quantity) || 1),
+    priority: r.priority || 'MEDIUM',
+    neededBy: r.needed_by || r.neededBy || '',
+    status: String(r.status || 'PENDING').toUpperCase(),
+    notes: r.notes || '',
+    fromBackend: true,
+    createdAt: r.created_at || new Date().toISOString(),
+    updatedAt: r.created_at || new Date().toISOString()
+  };
+};
+
+export const serializeTeamHubContent = ({
+  channel = 'GENERAL',
+  senderDept = 'INVENTORY',
+  priority = 'MEDIUM',
+  sku = '',
+  linkedRef = '',
+  subject = '',
+  body = ''
+}) => {
+  const meta = [
+    String(senderDept || 'INVENTORY').toUpperCase(),
+    String(channel || 'GENERAL').toUpperCase(),
+    String(priority || 'MEDIUM').toUpperCase(),
+    String(sku || '').trim().toUpperCase(),
+    String(linkedRef || '').trim()
+  ].join('|');
+  const cleanSubject = String(subject || '').trim();
+  const cleanBody = String(body || '').trim();
+  return `[${meta}]${cleanSubject ? ` ${cleanSubject}` : ''}\n${cleanBody}`.trim();
+};
+
+const normalizeTeamHubMessage = (m) => {
+  const rawContent = String(m.content || '').trim();
+  let senderDept = 'INVENTORY';
+  let channel = 'GENERAL';
+  let priority = 'MEDIUM';
+  let sku = '';
+  let linkedRef = '';
+  let subject = '';
+  let body = rawContent;
+
+  const match = rawContent.match(/^\[([A-Z_]+)\|([A-Z_]+)\|([A-Z_]+)\|([^|\]]*)\|([^\]]*)\]\s*([^\n]*)(?:\n([\s\S]*))?$/);
+  if (match) {
+    senderDept = match[1] || 'INVENTORY';
+    channel = match[2] || 'GENERAL';
+    priority = match[3] || 'MEDIUM';
+    sku = match[4] || '';
+    linkedRef = match[5] || '';
+    subject = (match[6] || '').trim();
+    body = (match[7] || '').trim() || subject;
+  } else {
+    const firstLine = rawContent.split('\n')[0] || '';
+    subject = firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : (firstLine || 'Team Hub Update');
+  }
+
+  return {
+    id: String(m.id),
+    channel,
+    senderDept,
+    senderName: m.sender_name || m.sender_email || 'Team Member',
+    sku,
+    linkedRef,
+    priority,
+    subject: subject || 'Team Hub Update',
+    body,
+    status: 'OPEN',
+    replies: [],
+    fromBackend: true,
+    createdAt: m.created_at || new Date().toISOString(),
+    updatedAt: m.created_at || new Date().toISOString()
+  };
+};
+
+export const fetchSalesFulfillmentQueue = createAsyncThunk(
+  'planning/fetchSalesFulfillmentQueue',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/sales/fulfillment-queue/');
+      return extractList(res.data).map(normalizeSalesQueueOrder);
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to load sales fulfillment queue.'
+      });
+    }
+  }
+);
+
+export const fulfillSalesOrderOnServer = createAsyncThunk(
+  'planning/fulfillSalesOrderOnServer',
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await api.post(`/sales/fulfillment-queue/${id}/fulfill/`);
+      return res.data;
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to fulfill sales order.'
+      });
+    }
+  }
+);
+
+export const fetchProjectRequests = createAsyncThunk(
+  'planning/fetchProjectRequests',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/inventory/project-requests/');
+      return extractList(res.data).map(normalizeProjectRequest);
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to load project material requests.'
+      });
+    }
+  }
+);
+
+export const reserveProjectRequestOnServer = createAsyncThunk(
+  'planning/reserveProjectRequestOnServer',
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await api.post(`/inventory/project-requests/${id}/reserve/`);
+      return { id, data: res.data };
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to reserve project materials.'
+      });
+    }
+  }
+);
+
+export const issueProjectRequestOnServer = createAsyncThunk(
+  'planning/issueProjectRequestOnServer',
+  async (id, { rejectWithValue }) => {
+    try {
+      const res = await api.post(`/inventory/project-requests/${id}/issue/`);
+      return { id, data: res.data };
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to issue project materials.'
+      });
+    }
+  }
+);
+
+export const fetchTeamHubMessages = createAsyncThunk(
+  'planning/fetchTeamHubMessages',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/communications/messages/?channel=3-team-hub');
+      return extractList(res.data).map(normalizeTeamHubMessage);
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to load team hub messages.'
+      });
+    }
+  }
+);
+
+export const postTeamHubMessage = createAsyncThunk(
+  'planning/postTeamHubMessage',
+  async (payload, { rejectWithValue }) => {
+    try {
+      const content = serializeTeamHubContent(payload);
+      const res = await api.post('/communications/messages/?channel=3-team-hub', {
+        channel: '3-team-hub',
+        content
+      });
+      return normalizeTeamHubMessage(res.data);
+    } catch (err) {
+      return rejectWithValue({
+        status: err?.response?.status || 0,
+        message: err?.response?.data?.detail || err?.message || 'Failed to send team hub message.'
+      });
+    }
+  }
+);
+
 // Live sync with REUDE Django API (falls back silently to localStorage)
 export const syncPlanningFromServer = createAsyncThunk(
   'planning/syncFromServer',
   async (_, { rejectWithValue }) => {
     try {
-      const [dashRes, salesRes, commRes, prRes] = await Promise.allSettled([
+      const [dashRes, salesRes, projRes, commRes, prRes] = await Promise.allSettled([
         api.get('/inventory/dashboard/'),
         api.get('/sales/fulfillment-queue/'),
-        api.get('/communications/channels/'),
+        api.get('/inventory/project-requests/'),
+        api.get('/communications/messages/?channel=3-team-hub'),
         api.get('/procurement/purchase-requests/')
       ]);
 
-      const anySuccess = [dashRes, salesRes, commRes, prRes].some(
+      const anySuccess = [dashRes, salesRes, projRes, commRes, prRes].some(
         (r) => r.status === 'fulfilled'
       );
 
@@ -89,22 +324,29 @@ export const syncPlanningFromServer = createAsyncThunk(
 
       const salesData =
         salesRes.status === 'fulfilled'
-          ? (Array.isArray(salesRes.value.data)
-              ? salesRes.value.data
-              : salesRes.value.data?.results || salesRes.value.data?.data || [])
+          ? extractList(salesRes.value.data).map(normalizeSalesQueueOrder)
+          : null;
+
+      const projData =
+        projRes.status === 'fulfilled'
+          ? extractList(projRes.value.data).map(normalizeProjectRequest)
+          : null;
+
+      const commData =
+        commRes.status === 'fulfilled'
+          ? extractList(commRes.value.data).map(normalizeTeamHubMessage)
           : null;
 
       const prData =
         prRes.status === 'fulfilled'
-          ? (Array.isArray(prRes.value.data)
-              ? prRes.value.data
-              : prRes.value.data?.results || prRes.value.data?.data || [])
+          ? extractList(prRes.value.data)
           : null;
 
       return {
         dailySnapshots: dashRes.status === 'fulfilled' ? (dashRes.value.data?.snapshots || undefined) : undefined,
         salesOrders: salesData || undefined,
-        projectRequests: undefined,
+        projectRequests: projData || undefined,
+        teamMessages: commData || undefined,
         purchaseRequests: prData || undefined,
         timestamp: new Date().toISOString()
       };
@@ -388,16 +630,19 @@ export const planningSlice = createSlice({
       .addCase(syncPlanningFromServer.fulfilled, (state, action) => {
         state.syncStatus = 'connected';
         state.syncError = null;
-        if (action.payload.dailySnapshots.length > 0) {
+        if (Array.isArray(action.payload.dailySnapshots) && action.payload.dailySnapshots.length > 0) {
           state.dailySnapshots = action.payload.dailySnapshots;
         }
-        if (action.payload.salesOrders.length > 0) {
+        if (Array.isArray(action.payload.salesOrders)) {
           state.salesOrders = action.payload.salesOrders;
         }
-        if (action.payload.projectRequests.length > 0) {
+        if (Array.isArray(action.payload.projectRequests)) {
           state.projectRequests = action.payload.projectRequests;
         }
-        if (action.payload.purchaseRequests.length > 0) {
+        if (Array.isArray(action.payload.teamMessages)) {
+          state.teamMessages = action.payload.teamMessages;
+        }
+        if (Array.isArray(action.payload.purchaseRequests) && action.payload.purchaseRequests.length > 0) {
           state.purchaseRequests = action.payload.purchaseRequests;
         }
         state.lastSyncedAt = action.payload.timestamp;
@@ -406,6 +651,67 @@ export const planningSlice = createSlice({
       .addCase(syncPlanningFromServer.rejected, (state, action) => {
         state.syncStatus = 'offline';
         state.syncError = action.payload || 'Offline mode';
+      })
+      .addCase(fetchSalesFulfillmentQueue.fulfilled, (state, action) => {
+        state.syncStatus = 'connected';
+        state.syncError = null;
+        state.salesOrders = action.payload;
+        state.lastSyncedAt = new Date().toISOString();
+        persistPlanningState(state);
+      })
+      .addCase(fulfillSalesOrderOnServer.fulfilled, (state, action) => {
+        const updatedId = action.payload?.id;
+        const order = state.salesOrders.find(o => String(o.id) === String(updatedId));
+        if (order) {
+          order.status = String(action.payload?.fulfillment_status || 'FULFILLED').toUpperCase();
+          order.updatedAt = new Date().toISOString();
+          order.fulfilledAt = order.updatedAt;
+          persistPlanningState(state);
+        }
+      })
+      .addCase(fetchProjectRequests.fulfilled, (state, action) => {
+        state.syncStatus = 'connected';
+        state.syncError = null;
+        state.projectRequests = action.payload;
+        state.lastSyncedAt = new Date().toISOString();
+        persistPlanningState(state);
+      })
+      .addCase(reserveProjectRequestOnServer.fulfilled, (state, action) => {
+        const { id, data } = action.payload;
+        const req = state.projectRequests.find(r => String(r.id) === String(id));
+        if (req) {
+          req.status = String(data?.status || 'RESERVED').toUpperCase();
+          req.updatedAt = new Date().toISOString();
+          req.reservedAt = req.updatedAt;
+          persistPlanningState(state);
+        }
+      })
+      .addCase(issueProjectRequestOnServer.fulfilled, (state, action) => {
+        const { id, data } = action.payload;
+        const req = state.projectRequests.find(r => String(r.id) === String(id));
+        if (req) {
+          req.status = String(data?.status || 'ISSUED').toUpperCase();
+          req.updatedAt = new Date().toISOString();
+          req.issuedAt = req.updatedAt;
+          persistPlanningState(state);
+        }
+      })
+      .addCase(fetchTeamHubMessages.fulfilled, (state, action) => {
+        state.syncStatus = 'connected';
+        state.syncError = null;
+        state.teamMessages = action.payload;
+        state.lastSyncedAt = new Date().toISOString();
+        persistPlanningState(state);
+      })
+      .addCase(postTeamHubMessage.fulfilled, (state, action) => {
+        state.syncStatus = 'connected';
+        state.syncError = null;
+        const exists = state.teamMessages.some(m => String(m.id) === String(action.payload.id));
+        if (!exists) {
+          state.teamMessages.unshift(action.payload);
+          state.teamMessages = state.teamMessages.slice(0, 300);
+          persistPlanningState(state);
+        }
       });
   }
 });

@@ -2,7 +2,18 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
-from .models import Milestone, Project, ProjectMember, Task, TaskComment
+from .models import (
+    Milestone,
+    Project,
+    ProjectClientRequest,
+    ProjectComment,
+    ProjectMaterialRequest,
+    ProjectMember,
+    ProjectRequirement,
+    ProjectTimeline,
+    Task,
+    TaskComment,
+)
 
 
 class ProjectMemberSerializer(serializers.ModelSerializer):
@@ -181,4 +192,143 @@ class ProjectExpenseRequestSerializer(serializers.Serializer):
     def validate_amount(self, value):
         if value <= Decimal("0.00"):
             raise serializers.ValidationError("Expense amount must be greater than zero.")
+        return value
+
+
+class ProjectRequirementSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProjectRequirement
+        fields = [
+            "id",
+            "project",
+            "title",
+            "description",
+            "is_completed",
+            "order",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class ProjectCommentSerializer(serializers.ModelSerializer):
+    author_email = serializers.EmailField(source="author.email", read_only=True)
+    author_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProjectComment
+        fields = [
+            "id",
+            "project",
+            "author",
+            "author_email",
+            "author_name",
+            "content",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "author", "created_at", "updated_at"]
+
+    def get_author_name(self, obj) -> str:
+        return obj.author.get_full_name()
+
+
+class ProjectTimelineSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProjectTimeline
+        fields = [
+            "id",
+            "project",
+            "phase_name",
+            "start_date",
+            "end_date",
+            "status",
+            "progress",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_at", "updated_at"]
+
+    def validate(self, attrs):
+        start = attrs.get("start_date") or (
+            self.instance.start_date if self.instance else None
+        )
+        end = attrs.get("end_date") or (
+            self.instance.end_date if self.instance else None
+        )
+        if start and end and end < start:
+            raise serializers.ValidationError(
+                {"end_date": "End date cannot be before start date."}
+            )
+        return attrs
+
+
+class ProjectClientRequestSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(
+        source="project.name", read_only=True, default=None
+    )
+    project_code = serializers.CharField(
+        source="project.code", read_only=True, default=None
+    )
+    created_by_email = serializers.EmailField(
+        source="created_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = ProjectClientRequest
+        fields = [
+            "id",
+            "title",
+            "client_name",
+            "description",
+            "priority",
+            "status",
+            "project",
+            "project_name",
+            "project_code",
+            "created_by",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_by", "created_at", "updated_at"]
+
+
+class ProjectMaterialRequestSerializer(serializers.ModelSerializer):
+    project_name = serializers.CharField(source="project.name", read_only=True)
+    project_code = serializers.CharField(source="project.code", read_only=True)
+    requested_by_email = serializers.EmailField(
+        source="requested_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = ProjectMaterialRequest
+        fields = [
+            "id",
+            "request_number",
+            "project",
+            "project_name",
+            "project_code",
+            "product_sku",
+            "product_name",
+            "quantity",
+            "needed_by",
+            "status",
+            "notes",
+            "requested_by",
+            "requested_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "request_number",
+            "requested_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_quantity(self, value):
+        if value <= Decimal("0.00"):
+            raise serializers.ValidationError("Quantity must be greater than zero.")
         return value

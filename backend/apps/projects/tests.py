@@ -13,7 +13,18 @@ from apps.accounts.models import Role, User
 from apps.departments.models import Department
 from apps.employees.models import DepartmentMembership, EmployeeProfile
 from apps.finance.models import Expense
-from apps.projects.models import Milestone, Project, ProjectMember, Task, TaskComment
+from apps.projects.models import (
+    Milestone,
+    Project,
+    ProjectClientRequest,
+    ProjectComment,
+    ProjectMaterialRequest,
+    ProjectMember,
+    ProjectRequirement,
+    ProjectTimeline,
+    Task,
+    TaskComment,
+)
 
 urlpatterns = [
     path("api/auth/", include("apps.authentication.urls")),
@@ -173,4 +184,226 @@ class ProjectsAppTests(TestCase):
                 format="json",
             ).status_code,
             status.HTTP_403_FORBIDDEN,
+        )
+
+    def test_projectflow_endpoints_and_permissions(self):
+        pm_client = self._client_for(self.proj_mgr)
+        dev_client = self._client_for(self.proj_emp)
+        fin_client = self._client_for(self.fin_user)
+
+        today = timezone.localdate()
+        project = Project.objects.create(
+            name="ProjectFlow Portal",
+            department=self.projects_dept,
+            manager=self.proj_mgr,
+            start_date=today,
+            deadline=today + timedelta(days=30),
+            status=Project.Status.ACTIVE,
+            created_by=self.proj_mgr,
+        )
+        ProjectMember.objects.create(
+            project=project, user=self.proj_emp, role_in_project="ENGINEER"
+        )
+        Milestone.objects.create(
+            project=project, title="Beta", due_date=today + timedelta(days=15)
+        )
+        Task.objects.create(
+            project=project,
+            title="Implement Gantt",
+            assigned_to=self.proj_emp,
+            status=Task.Status.IN_PROGRESS,
+            created_by=self.proj_mgr,
+        )
+
+        # 1) Requirements + toggle
+        req_res = pm_client.post(
+            "/api/projects/requirements/",
+            {
+                "project": str(project.id),
+                "title": "SSO Integration",
+                "description": "Support SAML",
+                "order": 1,
+            },
+            format="json",
+        )
+        self.assertEqual(req_res.status_code, status.HTTP_201_CREATED)
+        req_id = req_res.data["id"]
+        self.assertFalse(req_res.data["is_completed"])
+
+        toggle_res = dev_client.post(f"/api/projects/requirements/{req_id}/toggle/")
+        self.assertEqual(toggle_res.status_code, status.HTTP_200_OK)
+        self.assertTrue(toggle_res.data["is_completed"])
+        self.assertEqual(
+            pm_client.get(f"/api/projects/requirements/?project={project.id}").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # 2) Project comments
+        comment_res = dev_client.post(
+            "/api/projects/comments/",
+            {"project": str(project.id), "content": "Kickoff complete."},
+            format="json",
+        )
+        self.assertEqual(comment_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ProjectComment.objects.filter(project=project).count(), 1)
+        self.assertEqual(
+            pm_client.get(f"/api/projects/comments/?project={project.id}").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # 3) Timeline
+        tl_res = pm_client.post(
+            "/api/projects/timeline/",
+            {
+                "project": str(project.id),
+                "phase_name": "Development",
+                "start_date": str(today),
+                "end_date": str(today + timedelta(days=14)),
+                "status": "IN_PROGRESS",
+                "progress": 40,
+            },
+            format="json",
+        )
+        self.assertEqual(tl_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ProjectTimeline.objects.filter(project=project).count(), 1)
+        self.assertEqual(
+            pm_client.get(f"/api/projects/timeline/?project={project.id}").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # 4) Client requests
+        cr_res = pm_client.post(
+            "/api/projects/client-requests/",
+            {
+                "title": "Mobile Companion App",
+                "client_name": "Acme Corp",
+                "description": "iOS and Android client",
+                "priority": "HIGH",
+                "status": "APPROVED",
+                "project": str(project.id),
+            },
+            format="json",
+        )
+        self.assertEqual(cr_res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(ProjectClientRequest.objects.filter(project=project).count(), 1)
+        self.assertEqual(
+            pm_client.get("/api/projects/client-requests/").status_code,
+            status.HTTP_200_OK,
+        )
+
+        # 5) Workload (strictly scoped to PROJECTS department members)
+        wl_res = pm_client.get("/api/projects/workload/")
+        self.assertEqual(wl_res.status_code, status.HTTP_200_OK)
+        member_emails = {m["email"] for m in wl_res.data["members"]}
+        self.assertEqual(member_emails, {self.proj_mgr.email, self.proj_emp.email})
+        self.assertNotIn(self.fin_user.email, member_emails)
+
+        # 6) Gantt
+        gantt_res = pm_client.get("/api/projects/gantt/")
+        self.assertEqual(gantt_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(gantt_res.data["projects"]), 1)
+        self.assertEqual(len(gantt_res.data["projects"][0]["timeline"]), 1)
+        self.assertEqual(len(gantt_res.data["projects"][0]["milestones"]), 1)
+
+        # 7) Full project detail action
+        full_res = pm_client.get(f"/api/projects/{project.id}/full/")
+        self.assertEqual(full_res.status_code, status.HTTP_200_OK)
+        for key in (
+            "project",
+            "members",
+            "milestones",
+            "tasks",
+            "requirements",
+            "comments",
+            "timeline",
+            "client_requests",
+        ):
+            self.assertIn(key, full_res.data)
+        self.assertEqual(len(full_res.data["requirements"]), 1)
+        self.assertEqual(len(full_res.data["comments"]), 1)
+        self.assertEqual(len(full_res.data["timeline"]), 1)
+        self.assertEqual(len(full_res.data["client_requests"]), 1)
+
+        # 8) Non-PROJECTS department user gets 403 on all new endpoints
+        for url in (
+            "/api/projects/requirements/",
+            f"/api/projects/requirements/{req_id}/toggle/",
+            "/api/projects/comments/",
+            "/api/projects/timeline/",
+            "/api/projects/client-requests/",
+            "/api/projects/workload/",
+            "/api/projects/gantt/",
+            f"/api/projects/{project.id}/full/",
+        ):
+            method = fin_client.post if url.endswith("/toggle/") else fin_client.get
+            self.assertEqual(
+                method(url).status_code,
+                status.HTTP_403_FORBIDDEN,
+                msg=f"Expected 403 for non-PROJECTS user on {url}",
+            )
+
+    def test_material_requests_access_and_creation(self):
+        inventory_dept = Department.objects.get(code=Department.Code.INVENTORY)
+        inv_user = self._make_user(
+            "inv@reudetech.com", inventory_dept, self.emp_role, "EMP-INV-P1"
+        )
+        project = Project.objects.create(
+            name="Orbital Relay",
+            department=self.projects_dept,
+            manager=self.proj_mgr,
+            created_by=self.proj_mgr,
+        )
+
+        pm_client = self._client_for(self.proj_mgr)
+        dev_client = self._client_for(self.proj_emp)
+        fin_client = self._client_for(self.fin_user)
+        inv_client = self._client_for(inv_user)
+
+        # PROJECTS member can create a material request
+        create_res = dev_client.post(
+            "/api/projects/material-requests/",
+            {
+                "project": str(project.id),
+                "product_sku": "THR-001",
+                "product_name": "Ion Thruster Nozzle",
+                "quantity": "3.00",
+                "needed_by": str(timezone.localdate() + timedelta(days=14)),
+                "notes": "For propulsion assembly",
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(create_res.data["request_number"].startswith("MRQ-"))
+        self.assertEqual(create_res.data["status"], ProjectMaterialRequest.Status.PENDING)
+        self.assertEqual(create_res.data["requested_by"], self.proj_emp.id)
+
+        # PROJECTS member can list material requests
+        list_res = pm_client.get("/api/projects/material-requests/")
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(list_res.data["count"], 1)
+
+        # Other departments (FINANCE, INVENTORY) get 403 on /api/projects/material-requests/
+        for other_client in (fin_client, inv_client):
+            self.assertEqual(
+                other_client.get("/api/projects/material-requests/").status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+            self.assertEqual(
+                other_client.post(
+                    "/api/projects/material-requests/",
+                    {
+                        "project": str(project.id),
+                        "product_sku": "THR-001",
+                        "product_name": "Ion Thruster Nozzle",
+                        "quantity": "1.00",
+                    },
+                    format="json",
+                ).status_code,
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        # Unauthenticated gets 401
+        self.assertEqual(
+            APIClient().get("/api/projects/material-requests/").status_code,
+            status.HTTP_401_UNAUTHORIZED,
         )

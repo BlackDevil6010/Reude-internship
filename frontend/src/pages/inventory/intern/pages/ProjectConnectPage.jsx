@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
   reserveStock,
@@ -9,11 +9,15 @@ import {
 import { addMovement } from '../redux/slices/inventory.js';
 import { logActivity } from '../redux/slices/historySlice.js';
 import {
+  fetchProjectRequests,
+  reserveProjectRequestOnServer,
+  issueProjectRequestOnServer,
   addProjectRequest,
   updateProjectRequestStatus,
   deleteProjectRequest,
   addPurchaseRequest,
-  addTeamMessage
+  addTeamMessage,
+  postTeamHubMessage
 } from '../redux/slices/planningSlice.js';
 import { getProductAvailable, getProductOnHand } from '../utils/stockPlanning.js';
 import TeamMessageBoard from '../components/TeamMessageBoard.jsx';
@@ -63,6 +67,10 @@ export default function ProjectConnectPage({ onNavigate }) {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
+
+  useEffect(() => {
+    dispatch(fetchProjectRequests());
+  }, [dispatch]);
 
   const findProduct = (idOrSku) =>
     products.find(p => p.id === idOrSku || String(p.sku || '').toUpperCase() === String(idOrSku || '').toUpperCase());
@@ -158,35 +166,58 @@ export default function ProjectConnectPage({ onNavigate }) {
     showToast(`Sent material request for ${code} & notified Inventory.`);
   };
 
-  const handleReserve = (req) => {
+  const handleReserve = async (req) => {
     const prod = findProduct(req.productId || req.sku);
-    if (!prod) return showToast('SKU not found.', 'error');
-    const avail = getProductAvailable(prod);
-    if (avail < req.quantity) return showToast(`Only ${avail} available. Click "Send to Buy" to create a PR.`, 'error');
-    dispatch(reserveStock({ productId: prod.id, quantity: req.quantity }));
-    dispatch(updateProjectRequestStatus({ id: req.id, status: 'RESERVED' }));
-    dispatch(addMovement({
-      id: `MOV-${Date.now()}`,
-      productId: prod.id,
-      sku: prod.id,
-      productName: prod.name,
-      type: 'RESERVE',
-      quantity: req.quantity,
-      reason: `Reserved for Project ${req.projectCode}`,
-      reference: req.requestNumber,
-      timestamp: new Date().toISOString()
-    }));
-    dispatch(addTeamMessage({
+    let reservedOnServer = false;
+
+    if (req.fromBackend) {
+      try {
+        await dispatch(reserveProjectRequestOnServer(req.id)).unwrap();
+        reservedOnServer = true;
+      } catch (err) {
+        if (err?.status > 0) {
+          return showToast(err.message || 'Unable to reserve project materials.', 'error');
+        }
+        // Offline fallback below
+      }
+    }
+
+    if (!reservedOnServer) {
+      if (!prod) return showToast('SKU not found.', 'error');
+      const avail = getProductAvailable(prod);
+      if (avail < req.quantity) return showToast(`Only ${avail} available. Click "Send to Buy" to create a PR.`, 'error');
+      dispatch(updateProjectRequestStatus({ id: req.id, status: 'RESERVED' }));
+    }
+
+    if (prod) {
+      dispatch(reserveStock({ productId: prod.id, quantity: req.quantity }));
+      dispatch(addMovement({
+        id: `MOV-${Date.now()}`,
+        productId: prod.id,
+        sku: prod.id,
+        productName: prod.name,
+        type: 'RESERVE',
+        quantity: req.quantity,
+        reason: `Reserved for Project ${req.projectCode}`,
+        reference: req.requestNumber,
+        timestamp: new Date().toISOString()
+      }));
+    }
+
+    const msgPayload = {
       channel: 'PROJECTS',
       senderDept: 'INVENTORY',
       senderName: 'Inventory Lead',
-      sku: prod.id,
+      sku: prod?.id || req.sku,
       linkedRef: req.projectCode,
       priority: 'LOW',
-      subject: `Reserved ${req.quantity} x ${prod.id} for ${req.projectCode}`,
+      subject: `Reserved ${req.quantity} x ${prod?.id || req.sku} for ${req.projectCode}`,
       body: `Materials for ${req.requestNumber} are locked in Inventory and ready for issue when your milestone begins.`
-    }));
-    showToast(`Reserved ${req.quantity} x ${prod.id} for ${req.projectCode}.`);
+    };
+    dispatch(postTeamHubMessage(msgPayload)).unwrap().catch(() => {
+      dispatch(addTeamMessage(msgPayload));
+    });
+    showToast(`Reserved ${req.quantity} x ${prod?.id || req.sku} for ${req.projectCode}.`);
   };
 
   const handleSendToBuy = (req) => {
@@ -216,41 +247,64 @@ export default function ProjectConnectPage({ onNavigate }) {
     showToast(`Sent ${buyQty} x ${req.sku} to Buy Plan (Purchase Request).`);
   };
 
-  const handleIssue = (req) => {
+  const handleIssue = async (req) => {
     const prod = findProduct(req.productId || req.sku);
-    if (!prod) return showToast('SKU not found.', 'error');
-    if (getProductOnHand(prod) < req.quantity) return showToast(`Insufficient on-hand stock (${getProductOnHand(prod)}).`, 'error');
-    if (req.status === 'PENDING' && getProductAvailable(prod) < req.quantity) {
-      return showToast(`Insufficient available stock (${getProductAvailable(prod)}).`, 'error');
+    let issuedOnServer = false;
+
+    if (req.fromBackend) {
+      try {
+        await dispatch(issueProjectRequestOnServer(req.id)).unwrap();
+        issuedOnServer = true;
+      } catch (err) {
+        if (err?.status > 0) {
+          return showToast(err.message || 'Unable to issue project materials.', 'error');
+        }
+        // Offline fallback below
+      }
     }
-    if (req.status === 'RESERVED') {
-      dispatch(fulfillReservedStock({ productId: prod.id, quantity: req.quantity }));
-    } else {
-      dispatch(deductStockForProject([{ productId: prod.id, quantity: req.quantity }]));
+
+    if (!issuedOnServer) {
+      if (!prod) return showToast('SKU not found.', 'error');
+      if (getProductOnHand(prod) < req.quantity) return showToast(`Insufficient on-hand stock (${getProductOnHand(prod)}).`, 'error');
+      if (req.status === 'PENDING' && getProductAvailable(prod) < req.quantity) {
+        return showToast(`Insufficient available stock (${getProductAvailable(prod)}).`, 'error');
+      }
+      dispatch(updateProjectRequestStatus({ id: req.id, status: 'ISSUED' }));
     }
-    dispatch(updateProjectRequestStatus({ id: req.id, status: 'ISSUED' }));
-    dispatch(addMovement({
-      id: `MOV-${Date.now()}`,
-      productId: prod.id,
-      sku: prod.id,
-      productName: prod.name,
-      type: 'OUT',
-      quantity: req.quantity,
-      reason: `Issued to Project ${req.projectCode}`,
-      reference: req.requestNumber,
-      timestamp: new Date().toISOString()
-    }));
-    dispatch(addTeamMessage({
+
+    if (prod) {
+      if (req.status === 'RESERVED') {
+        dispatch(fulfillReservedStock({ productId: prod.id, quantity: req.quantity }));
+      } else {
+        dispatch(deductStockForProject([{ productId: prod.id, quantity: req.quantity }]));
+      }
+      dispatch(addMovement({
+        id: `MOV-${Date.now()}`,
+        productId: prod.id,
+        sku: prod.id,
+        productName: prod.name,
+        type: 'OUT',
+        quantity: req.quantity,
+        reason: `Issued to Project ${req.projectCode}`,
+        reference: req.requestNumber,
+        timestamp: new Date().toISOString()
+      }));
+    }
+
+    const msgPayload = {
       channel: 'PROJECTS',
       senderDept: 'INVENTORY',
       senderName: 'Inventory Lead',
-      sku: prod.id,
+      sku: prod?.id || req.sku,
       linkedRef: req.projectCode,
       priority: 'LOW',
-      subject: `Issued ${req.quantity} x ${prod.id} to ${req.projectCode}`,
+      subject: `Issued ${req.quantity} x ${prod?.id || req.sku} to ${req.projectCode}`,
       body: `Materials from ${req.requestNumber} have been handed over to ${req.projectManager}.`
-    }));
-    showToast(`Issued ${req.quantity} x ${prod.id} to ${req.projectCode}.`);
+    };
+    dispatch(postTeamHubMessage(msgPayload)).unwrap().catch(() => {
+      dispatch(addTeamMessage(msgPayload));
+    });
+    showToast(`Issued ${req.quantity} x ${prod?.id || req.sku} to ${req.projectCode}.`);
   };
 
   const handleCancel = (req) => {

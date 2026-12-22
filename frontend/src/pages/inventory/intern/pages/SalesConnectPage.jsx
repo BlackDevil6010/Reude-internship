@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
   reserveStock,
@@ -8,6 +8,8 @@ import {
 import { addMovement } from '../redux/slices/inventory.js';
 import { logActivity } from '../redux/slices/historySlice.js';
 import {
+  fetchSalesFulfillmentQueue,
+  fulfillSalesOrderOnServer,
   addSalesOrder,
   updateSalesOrderStatus,
   deleteSalesOrder,
@@ -15,7 +17,8 @@ import {
   updateSalesForecastStatus,
   deleteSalesForecast,
   addPurchaseRequest,
-  addTeamMessage
+  addTeamMessage,
+  postTeamHubMessage
 } from '../redux/slices/planningSlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import { getProductAvailable, getProductOnHand, getProductReserved } from '../utils/stockPlanning.js';
@@ -84,6 +87,10 @@ export default function SalesConnectPage({ onNavigate }) {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
+
+  useEffect(() => {
+    dispatch(fetchSalesFulfillmentQueue());
+  }, [dispatch]);
 
   const findProduct = (idOrSku) =>
     products.find(p => p.id === idOrSku || String(p.sku || '').toUpperCase() === String(idOrSku || '').toUpperCase());
@@ -247,42 +254,68 @@ export default function SalesConnectPage({ onNavigate }) {
     showToast(`Reserved ${order.quantity} x ${prod.id} and notified Sales.`);
   };
 
-  const handleFulfill = (order) => {
+  const handleFulfill = async (order) => {
     const prod = findProduct(order.productId || order.sku);
-    if (!prod) return showToast('SKU not found.', 'error');
-    const onHand = getProductOnHand(prod);
-    if (onHand < order.quantity) return showToast(`Insufficient on-hand stock (${onHand}).`, 'error');
-    if (order.status === 'PENDING' && getProductAvailable(prod) < order.quantity) {
-      return showToast(`Insufficient available stock (${getProductAvailable(prod)}).`, 'error');
+    let fulfilledOnServer = false;
+
+    if (order.fromBackend) {
+      try {
+        await dispatch(fulfillSalesOrderOnServer(order.id)).unwrap();
+        fulfilledOnServer = true;
+      } catch (err) {
+        if (err?.status > 0) {
+          return showToast(err.message || 'Unable to fulfill sales order on server.', 'error');
+        }
+        // Network error (offline): fall back to local fulfillment
+      }
     }
-    if (order.status === 'RESERVED') {
-      dispatch(fulfillReservedStock({ productId: prod.id, quantity: order.quantity }));
-    } else {
-      dispatch(reserveStock({ productId: prod.id, quantity: order.quantity }));
-      dispatch(fulfillReservedStock({ productId: prod.id, quantity: order.quantity }));
+
+    if (!fulfilledOnServer) {
+      if (!prod) return showToast('SKU not found.', 'error');
+      const onHand = getProductOnHand(prod);
+      if (onHand < order.quantity) return showToast(`Insufficient on-hand stock (${onHand}).`, 'error');
+      if (order.status === 'PENDING' && getProductAvailable(prod) < order.quantity) {
+        return showToast(`Insufficient available stock (${getProductAvailable(prod)}).`, 'error');
+      }
     }
-    dispatch(updateSalesOrderStatus({ id: order.id, status: 'FULFILLED' }));
-    dispatch(addMovement({
-      id: `MOV-${Date.now()}`,
-      productId: prod.id,
-      sku: prod.id,
-      productName: prod.name,
-      type: 'OUT',
-      quantity: order.quantity,
-      reason: 'Dispatched for Sales Order',
-      reference: order.orderNumber,
-      timestamp: new Date().toISOString()
-    }));
-    dispatch(addTeamMessage({
+
+    if (prod) {
+      if (order.status === 'RESERVED') {
+        dispatch(fulfillReservedStock({ productId: prod.id, quantity: order.quantity }));
+      } else {
+        dispatch(reserveStock({ productId: prod.id, quantity: order.quantity }));
+        dispatch(fulfillReservedStock({ productId: prod.id, quantity: order.quantity }));
+      }
+      dispatch(addMovement({
+        id: `MOV-${Date.now()}`,
+        productId: prod.id,
+        sku: prod.id,
+        productName: prod.name,
+        type: 'OUT',
+        quantity: order.quantity,
+        reason: 'Dispatched for Sales Order',
+        reference: order.orderNumber,
+        timestamp: new Date().toISOString()
+      }));
+    }
+
+    if (!fulfilledOnServer) {
+      dispatch(updateSalesOrderStatus({ id: order.id, status: 'FULFILLED' }));
+    }
+
+    const msgPayload = {
       channel: 'SALES',
       senderDept: 'INVENTORY',
       senderName: 'Inventory Lead',
-      sku: prod.id,
+      sku: prod?.id || order.sku,
       linkedRef: order.orderNumber,
       priority: 'LOW',
       subject: `Dispatched ${order.orderNumber}`,
-      body: `Fulfilled & shipped ${order.quantity} x ${prod.id} for "${order.customerRef}".`
-    }));
+      body: `Fulfilled & shipped ${order.quantity} x ${prod?.id || order.sku} for "${order.customerRef}".`
+    };
+    dispatch(postTeamHubMessage(msgPayload)).unwrap().catch(() => {
+      dispatch(addTeamMessage(msgPayload));
+    });
     showToast(`Fulfilled ${order.orderNumber}!`);
   };
 

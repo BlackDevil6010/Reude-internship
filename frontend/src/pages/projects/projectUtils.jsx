@@ -28,12 +28,67 @@ export function formatDate(value) {
   });
 }
 
+export function formatDateTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+export const PROJECT_STATUSES = [
+  { value: 'PLANNING', label: 'Planning' },
+  { value: 'ACTIVE', label: 'Active' },
+  { value: 'ON_HOLD', label: 'On Hold' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'DELAYED', label: 'Delayed' },
+];
+
+export const TASK_STATUSES = [
+  { value: 'TODO', label: 'To Do' },
+  { value: 'IN_PROGRESS', label: 'In Progress' },
+  { value: 'IN_REVIEW', label: 'In Review' },
+  { value: 'DONE', label: 'Done' },
+];
+
+export const PRIORITIES = [
+  { value: 'LOW', label: 'Low' },
+  { value: 'MEDIUM', label: 'Medium' },
+  { value: 'HIGH', label: 'High' },
+  { value: 'CRITICAL', label: 'Critical' },
+];
+
+export const TIMELINE_STATUSES = [
+  { value: 'PLANNED', label: 'Planned' },
+  { value: 'IN_PROGRESS', label: 'In Progress' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'DELAYED', label: 'Delayed' },
+];
+
+export const REQUEST_STATUSES = [
+  { value: 'NEW', label: 'New' },
+  { value: 'UNDER_REVIEW', label: 'Under Review' },
+  { value: 'APPROVED', label: 'Approved' },
+  { value: 'IN_PROGRESS', label: 'In Progress' },
+  { value: 'COMPLETED', label: 'Completed' },
+  { value: 'REJECTED', label: 'Rejected' },
+];
+
 const STATUS_MAP = {
   PLANNING: 'info',
+  PLANNED: 'info',
+  NEW: 'info',
   ACTIVE: 'brand',
+  UNDER_REVIEW: 'warning',
+  APPROVED: 'success',
   ON_HOLD: 'warning',
   COMPLETED: 'success',
   DELAYED: 'error',
+  REJECTED: 'error',
   TODO: 'neutral',
   IN_PROGRESS: 'info',
   IN_REVIEW: 'warning',

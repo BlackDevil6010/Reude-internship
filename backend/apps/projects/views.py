@@ -11,16 +11,33 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import User
 from apps.departments.models import Department
 from apps.finance.serializers import ExpenseSerializer
 
-from .models import Milestone, Project, ProjectMember, Task, TaskComment
+from .models import (
+    Milestone,
+    Project,
+    ProjectClientRequest,
+    ProjectComment,
+    ProjectMaterialRequest,
+    ProjectMember,
+    ProjectRequirement,
+    ProjectTimeline,
+    Task,
+    TaskComment,
+)
 from .permissions import IsProjectsDepartmentMember
 from .serializers import (
     MilestoneSerializer,
+    ProjectClientRequestSerializer,
+    ProjectCommentSerializer,
     ProjectExpenseRequestSerializer,
+    ProjectMaterialRequestSerializer,
     ProjectMemberSerializer,
+    ProjectRequirementSerializer,
     ProjectSerializer,
+    ProjectTimelineSerializer,
     TaskCommentSerializer,
     TaskSerializer,
 )
@@ -140,6 +157,38 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 "approval_request_id": result["approval_request_id"],
             },
             status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["get"], url_path="full")
+    def full(self, request, pk=None):
+        project = self.get_object()
+        return Response(
+            {
+                "project": ProjectSerializer(project).data,
+                "members": ProjectMemberSerializer(
+                    project.members.select_related("user").all(), many=True
+                ).data,
+                "milestones": MilestoneSerializer(
+                    project.milestones.all(), many=True
+                ).data,
+                "tasks": TaskSerializer(
+                    project.tasks.select_related("assigned_to", "milestone").all(),
+                    many=True,
+                ).data,
+                "requirements": ProjectRequirementSerializer(
+                    project.requirements.all(), many=True
+                ).data,
+                "comments": ProjectCommentSerializer(
+                    project.comments.select_related("author").all(), many=True
+                ).data,
+                "timeline": ProjectTimelineSerializer(
+                    project.timeline.all(), many=True
+                ).data,
+                "client_requests": ProjectClientRequestSerializer(
+                    project.client_requests.select_related("created_by").all(),
+                    many=True,
+                ).data,
+            }
         )
 
 
@@ -363,3 +412,213 @@ class ProjectsReportsView(APIView):
                 "budget_summary": budget_summary,
             }
         )
+
+
+class ProjectRequirementViewSet(viewsets.ModelViewSet):
+    """Manage project checklist requirements."""
+
+    serializer_class = ProjectRequirementSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get_queryset(self):
+        qs = ProjectRequirement.objects.select_related("project").all()
+        project_id = self.request.query_params.get("project")
+        is_completed = self.request.query_params.get("is_completed")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        if is_completed is not None:
+            qs = qs.filter(is_completed=is_completed.lower() in ("true", "1", "yes"))
+        return qs
+
+    @action(detail=True, methods=["post"], url_path="toggle")
+    def toggle(self, request, pk=None):
+        requirement = self.get_object()
+        requirement.is_completed = not requirement.is_completed
+        requirement.save(update_fields=["is_completed", "updated_at"])
+        return Response(ProjectRequirementSerializer(requirement).data)
+
+
+class ProjectCommentViewSet(viewsets.ModelViewSet):
+    """Manage project-level discussion comments."""
+
+    serializer_class = ProjectCommentSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get_queryset(self):
+        qs = ProjectComment.objects.select_related("project", "author").all()
+        project_id = self.request.query_params.get("project")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(author=self.request.user)
+
+
+class ProjectTimelineViewSet(viewsets.ModelViewSet):
+    """Manage project timeline phases."""
+
+    serializer_class = ProjectTimelineSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get_queryset(self):
+        qs = ProjectTimeline.objects.select_related("project").all()
+        project_id = self.request.query_params.get("project")
+        phase_status = self.request.query_params.get("status")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        if phase_status:
+            qs = qs.filter(status=phase_status)
+        return qs
+
+
+class ProjectClientRequestViewSet(viewsets.ModelViewSet):
+    """Manage incoming client project requests."""
+
+    serializer_class = ProjectClientRequestSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get_queryset(self):
+        qs = ProjectClientRequest.objects.select_related(
+            "project", "created_by"
+        ).all()
+        project_id = self.request.query_params.get("project")
+        req_status = self.request.query_params.get("status")
+        priority = self.request.query_params.get("priority")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        if req_status:
+            qs = qs.filter(status=req_status)
+        if priority:
+            qs = qs.filter(priority=priority)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
+class ProjectsWorkloadView(APIView):
+    """Workload breakdown scoped strictly to active PROJECTS department members."""
+
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get(self, request):
+        projects_members = (
+            User.objects.filter(
+                is_active=True,
+                employee_profile__memberships__is_active=True,
+                employee_profile__memberships__department__code=Department.Code.PROJECTS,
+            )
+            .distinct()
+            .order_by("first_name", "last_name", "email")
+        )
+
+        members_data = []
+        for member in projects_members:
+            task_agg = Task.objects.filter(assigned_to=member).aggregate(
+                total_tasks=Count("id"),
+                todo_tasks=Count("id", filter=Q(status=Task.Status.TODO)),
+                in_progress_tasks=Count(
+                    "id", filter=Q(status=Task.Status.IN_PROGRESS)
+                ),
+                in_review_tasks=Count("id", filter=Q(status=Task.Status.IN_REVIEW)),
+                completed_tasks=Count("id", filter=Q(status=Task.Status.DONE)),
+                pending_tasks=Count("id", filter=~Q(status=Task.Status.DONE)),
+            )
+            active_projects_count = (
+                Project.objects.filter(
+                    Q(manager=member) | Q(members__user=member)
+                )
+                .exclude(status=Project.Status.COMPLETED)
+                .distinct()
+                .count()
+            )
+            members_data.append(
+                {
+                    "user_id": str(member.id),
+                    "email": member.email,
+                    "full_name": member.get_full_name() or member.email,
+                    "active_projects_count": active_projects_count,
+                    **task_agg,
+                }
+            )
+
+        return Response(
+            {
+                "department": Department.Code.PROJECTS,
+                "total_members": len(members_data),
+                "members": members_data,
+            }
+        )
+
+
+class ProjectsGanttView(APIView):
+    """Gantt schedule data across projects, timeline phases, and milestones."""
+
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get(self, request):
+        qs = Project.objects.prefetch_related("timeline", "milestones", "tasks").all()
+        project_id = request.query_params.get("project")
+        if project_id:
+            qs = qs.filter(id=project_id)
+
+        items = []
+        for proj in qs:
+            total_tasks = proj.tasks.count()
+            done_tasks = proj.tasks.filter(status=Task.Status.DONE).count()
+            completion_pct = (
+                round((done_tasks / total_tasks) * 100, 2)
+                if total_tasks > 0
+                else (100.0 if proj.status == Project.Status.COMPLETED else 0.0)
+            )
+            items.append(
+                {
+                    "id": str(proj.id),
+                    "code": proj.code,
+                    "name": proj.name,
+                    "status": proj.status,
+                    "priority": proj.priority,
+                    "start_date": proj.start_date,
+                    "deadline": proj.deadline,
+                    "completion_pct": completion_pct,
+                    "timeline": ProjectTimelineSerializer(
+                        proj.timeline.all(), many=True
+                    ).data,
+                    "milestones": MilestoneSerializer(
+                        proj.milestones.all(), many=True
+                    ).data,
+                }
+            )
+
+        return Response({"projects": items})
+
+
+class ProjectMaterialRequestViewSet(viewsets.ModelViewSet):
+    """Manage Projects material requests sent to Inventory."""
+
+    serializer_class = ProjectMaterialRequestSerializer
+    permission_classes = [IsAuthenticated, IsProjectsDepartmentMember]
+
+    def get_queryset(self):
+        qs = ProjectMaterialRequest.objects.select_related(
+            "project", "requested_by"
+        ).all()
+        project_id = self.request.query_params.get("project")
+        req_status = self.request.query_params.get("status")
+        search = self.request.query_params.get("search")
+        if project_id:
+            qs = qs.filter(project_id=project_id)
+        if req_status:
+            qs = qs.filter(status=req_status)
+        if search:
+            qs = qs.filter(
+                Q(request_number__icontains=search)
+                | Q(product_sku__icontains=search)
+                | Q(product_name__icontains=search)
+                | Q(project__name__icontains=search)
+            )
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(requested_by=self.request.user)

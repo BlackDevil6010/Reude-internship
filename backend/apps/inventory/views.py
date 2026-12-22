@@ -14,6 +14,7 @@ from rest_framework.views import APIView
 from apps.accounts.permissions import IsDepartmentMember
 from apps.departments.csv_import import parse_decimal, process_csv_import
 from apps.procurement.models import PurchaseRequest
+from apps.projects.models import ProjectMaterialRequest
 from apps.sales.models import SalesOrder, SalesOrderItem
 
 from .models import DailyStockSnapshot, Product, ProductCategory, StockTransaction
@@ -23,7 +24,12 @@ from .serializers import (
     ProductSerializer,
     StockTransactionSerializer,
 )
-from .services import InsufficientStockError, record_stock_movement
+from .services import (
+    InsufficientStockError,
+    issue_project_material_request,
+    record_stock_movement,
+    reserve_project_material_request,
+)
 
 
 class ProductCategoryViewSet(viewsets.ModelViewSet):
@@ -632,3 +638,82 @@ class DemandPlanningView(APIView):
             )
 
         return Response({"count": len(items), "items": items}, status=status.HTTP_200_OK)
+
+
+def _serialize_project_request(req: ProjectMaterialRequest) -> dict:
+    """
+    Narrowly scoped cross-department payload for Inventory.
+    Excludes client, financial, and project-internal fields.
+    """
+    return {
+        "id": str(req.id),
+        "request_number": req.request_number,
+        "project_name": req.project.name,
+        "product_sku": req.product_sku,
+        "product_name": req.product_name,
+        "quantity": str(req.quantity),
+        "needed_by": req.needed_by.isoformat() if req.needed_by else None,
+        "status": req.status,
+        "created_at": req.created_at.isoformat(),
+    }
+
+
+class InventoryProjectRequestsView(APIView):
+    """
+    Narrowly scoped project material requests queue for Inventory:
+    exposes ONLY {id, request_number, project_name, product_sku, product_name,
+    quantity, needed_by, status, created_at}.
+    """
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def get(self, request):
+        qs = ProjectMaterialRequest.objects.select_related("project").order_by(
+            "-created_at"
+        )
+        req_status = request.query_params.get("status")
+        if req_status:
+            qs = qs.filter(status=req_status)
+        return Response(
+            [_serialize_project_request(r) for r in qs],
+            status=status.HTTP_200_OK,
+        )
+
+
+class InventoryProjectRequestActionView(APIView):
+    """Allow Inventory to reserve or issue stock for a ProjectMaterialRequest."""
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def post(self, request, pk, action_type=None):
+        try:
+            if action_type == "reserve":
+                material_req = reserve_project_material_request(
+                    request_id=pk, performed_by=request.user
+                )
+            elif action_type == "issue":
+                material_req = issue_project_material_request(
+                    request_id=pk, performed_by=request.user
+                )
+            else:
+                return Response(
+                    {"detail": "Unsupported action."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        except ProjectMaterialRequest.DoesNotExist:
+            return Response(
+                {"detail": "Material request not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        except (InsufficientStockError, DjangoValidationError) as exc:
+            return Response(
+                {"detail": getattr(exc, "message", str(exc))},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            _serialize_project_request(material_req),
+            status=status.HTTP_200_OK,
+        )

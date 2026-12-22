@@ -206,3 +206,88 @@ def record_stock_movement(
         notes=notes,
         performed_by=performed_by,
     )
+
+
+@transaction.atomic
+def reserve_project_material_request(*, request_id, performed_by=None):
+    """Atomically reserve inventory stock for a PENDING ProjectMaterialRequest."""
+    from apps.projects.models import ProjectMaterialRequest
+
+    material_req = (
+        ProjectMaterialRequest.objects.select_for_update()
+        .select_related("project")
+        .get(pk=request_id)
+    )
+    if material_req.status != ProjectMaterialRequest.Status.PENDING:
+        raise ValidationError(
+            f"Only PENDING material requests can be reserved (current status: {material_req.status})."
+        )
+
+    product = Product.objects.filter(sku=material_req.product_sku).first()
+    if product is None:
+        raise ValidationError(
+            f"Product with SKU '{material_req.product_sku}' not found in inventory."
+        )
+
+    reserve_stock(
+        product_id=product.id,
+        quantity=material_req.quantity,
+        reference_type="ProjectMaterialRequest",
+        reference_id=str(material_req.id),
+        performed_by=performed_by,
+        notes=f"Reserved for project material request {material_req.request_number}",
+    )
+
+    material_req.status = ProjectMaterialRequest.Status.RESERVED
+    material_req.save(update_fields=["status", "updated_at"])
+    return material_req
+
+
+@transaction.atomic
+def issue_project_material_request(*, request_id, performed_by=None):
+    """Atomically issue inventory stock for a PENDING or RESERVED ProjectMaterialRequest."""
+    from apps.projects.models import ProjectMaterialRequest
+
+    material_req = (
+        ProjectMaterialRequest.objects.select_for_update()
+        .select_related("project")
+        .get(pk=request_id)
+    )
+    if material_req.status not in (
+        ProjectMaterialRequest.Status.PENDING,
+        ProjectMaterialRequest.Status.RESERVED,
+    ):
+        raise ValidationError(
+            f"Cannot issue material request with status '{material_req.status}'."
+        )
+
+    product = Product.objects.filter(sku=material_req.product_sku).first()
+    if product is None:
+        raise ValidationError(
+            f"Product with SKU '{material_req.product_sku}' not found in inventory."
+        )
+
+    notes = f"Issued for project material request {material_req.request_number}"
+    if material_req.status == ProjectMaterialRequest.Status.RESERVED:
+        fulfill_reserved_stock(
+            product_id=product.id,
+            quantity=material_req.quantity,
+            reference_type="ProjectMaterialRequest",
+            reference_id=str(material_req.id),
+            performed_by=performed_by,
+            notes=notes,
+        )
+    else:
+        record_stock_movement(
+            product=product,
+            tx_type=StockTransaction.TxType.OUT,
+            quantity=material_req.quantity,
+            reference_type="ProjectMaterialRequest",
+            reference_id=str(material_req.id),
+            performed_by=performed_by,
+            notes=notes,
+        )
+
+    material_req.status = ProjectMaterialRequest.Status.ISSUED
+    material_req.save(update_fields=["status", "updated_at"])
+    return material_req

@@ -14,7 +14,7 @@ import {
 } from './pages/admin';
 import { SalesDashboardPage } from './pages/sales';
 import { FinanceDashboardPage } from './pages/finance';
-import { ProjectsDashboardPage } from './pages/projects';
+import { ProjectsDashboardPage, ProjectsPortalApp } from './pages/projects';
 import InventoryInternApp from './pages/inventory/intern/InventoryInternApp';
 import { CommunicationsPage } from './pages/communications';
 
@@ -88,7 +88,7 @@ export default function App() {
               }
             />
 
-            {/* 4 Department Dashboards (only) */}
+            {/* Department Dashboards (inside AppLayout) */}
             <Route
               path="/sales"
               element={
@@ -107,18 +107,20 @@ export default function App() {
                 </ProtectedRoute>
               }
             />
-            <Route
-              path="/projects"
-              element={
-                <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.PROJECTS]}>
-                  <ProjectsDashboardPage />
-                </ProtectedRoute>
-              }
-            />
 
             {/* Internal Communications (all authenticated users) */}
             <Route path="/communications" element={<CommunicationsPage />} />
           </Route>
+
+          {/* Full Projects Portal (has its own Sidebar & Header) */}
+          <Route
+            path="/projects/*"
+            element={
+              <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.PROJECTS]}>
+                <ProjectsPortalApp />
+              </ProtectedRoute>
+            }
+          />
 
           {/* Full Reude_Intern Inventory Portal (has its own Sidebar, TopHeader, Footer) */}
           <Route
