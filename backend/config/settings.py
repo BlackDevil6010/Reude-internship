@@ -25,6 +25,9 @@ ALLOWED_HOSTS = [
     for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0").split(",")
     if host.strip()
 ]
+RENDER_EXTERNAL_HOSTNAME = os.environ.get("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if RENDER_EXTERNAL_HOSTNAME and RENDER_EXTERNAL_HOSTNAME not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -95,12 +98,45 @@ WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
 # Database configuration:
-# Uses PostgreSQL when DB_ENGINE=postgres/postgresql or POSTGRES_HOST is set;
-# falls back to SQLite for local dev/test when PostgreSQL is not running locally.
+# 1. Uses DATABASE_URL (e.g., Supabase PostgreSQL on Render) unless DB_ENGINE=sqlite.
+# 2. Uses PostgreSQL when DB_ENGINE=postgres/postgresql or POSTGRES_HOST is set.
+# 3. Falls back to SQLite for local dev/test.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 DB_ENGINE = os.environ.get("DB_ENGINE", "").lower()
 POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "")
+DB_CONN_MAX_AGE = int(os.environ.get("DB_CONN_MAX_AGE", "60"))
+DB_SSL_REQUIRE = os.environ.get("DB_SSL_REQUIRE", "True").lower() in ("true", "1", "yes")
 
-if DB_ENGINE in ("postgres", "postgresql") or POSTGRES_HOST:
+if DATABASE_URL and DB_ENGINE != "sqlite":
+    try:
+        import dj_database_url
+
+        db_config = dj_database_url.parse(
+            DATABASE_URL,
+            conn_max_age=DB_CONN_MAX_AGE,
+            ssl_require=DB_SSL_REQUIRE,
+        )
+    except ImportError:
+        from urllib.parse import parse_qs, unquote, urlparse
+
+        parsed = urlparse(DATABASE_URL)
+        query_params = parse_qs(parsed.query)
+        sslmode = query_params.get(
+            "sslmode",
+            [os.environ.get("DB_SSLMODE", "require" if DB_SSL_REQUIRE else "")],
+        )[0]
+        db_config = {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": parsed.path.lstrip("/") or "postgres",
+            "USER": unquote(parsed.username or ""),
+            "PASSWORD": unquote(parsed.password or ""),
+            "HOST": parsed.hostname or "localhost",
+            "PORT": str(parsed.port or 5432),
+            "CONN_MAX_AGE": DB_CONN_MAX_AGE,
+            "OPTIONS": {"sslmode": sslmode} if sslmode else {},
+        }
+    DATABASES = {"default": db_config}
+elif DB_ENGINE in ("postgres", "postgresql") or POSTGRES_HOST:
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.postgresql",
@@ -109,7 +145,7 @@ if DB_ENGINE in ("postgres", "postgresql") or POSTGRES_HOST:
             "PASSWORD": os.environ.get("POSTGRES_PASSWORD", "reude_password"),
             "HOST": POSTGRES_HOST or "localhost",
             "PORT": os.environ.get("POSTGRES_PORT", "5432"),
-            "CONN_MAX_AGE": int(os.environ.get("DB_CONN_MAX_AGE", "60")),
+            "CONN_MAX_AGE": DB_CONN_MAX_AGE,
         }
     }
 else:
@@ -179,6 +215,22 @@ CORS_ALLOWED_ORIGINS = [
     if origin.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
+
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "CSRF_TRUSTED_ORIGINS",
+        "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000",
+    ).split(",")
+    if origin.strip()
+]
+if RENDER_EXTERNAL_HOSTNAME:
+    _render_origin = f"https://{RENDER_EXTERNAL_HOSTNAME}"
+    if _render_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_render_origin)
+
+if not DEBUG:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 LOGGING = {
     "version": 1,

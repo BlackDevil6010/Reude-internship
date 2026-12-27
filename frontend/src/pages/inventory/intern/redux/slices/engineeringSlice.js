@@ -1,16 +1,18 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 
+const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+
 // Async thunk to fetch all live engineering data from backend SQLite
 export const fetchLiveEngineeringData = createAsyncThunk(
   'engineering/fetchLiveEngineeringData',
   async (_, { rejectWithValue }) => {
     try {
       const [invRes, bdgRes, vndRes, movRes, anaRes] = await Promise.all([
-        fetch('/api/inventory'),
-        fetch('/api/budget'),
-        fetch('/api/vendors'),
-        fetch('/api/inventory/movements'),
-        fetch('/api/analytics')
+        fetch(`${API_BASE_URL}/inventory`),
+        fetch(`${API_BASE_URL}/budget`),
+        fetch(`${API_BASE_URL}/vendors`),
+        fetch(`${API_BASE_URL}/inventory/movements`),
+        fetch(`${API_BASE_URL}/analytics`)
       ]);
 
       const [invData, bdgData, vndData, movData, anaData] = await Promise.all([
@@ -39,7 +41,7 @@ export const addInventoryItem = createAsyncThunk(
   'engineering/addInventoryItem',
   async (itemData, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/inventory', {
+      const res = await fetch(`${API_BASE_URL}/inventory`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(itemData)
@@ -58,7 +60,7 @@ export const updateInventoryItem = createAsyncThunk(
   'engineering/updateInventoryItem',
   async ({ id, updates }, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/inventory/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
@@ -77,7 +79,7 @@ export const adjustStock = createAsyncThunk(
   'engineering/adjustStock',
   async (payload, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/inventory/adjust', {
+      const res = await fetch(`${API_BASE_URL}/inventory/adjust`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -96,7 +98,7 @@ export const deleteInventoryItem = createAsyncThunk(
   'engineering/deleteInventoryItem',
   async (id, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/inventory/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/inventory/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -113,7 +115,7 @@ export const addBudgetItem = createAsyncThunk(
   'engineering/addBudgetItem',
   async (budgetData, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/budget', {
+      const res = await fetch(`${API_BASE_URL}/budget`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(budgetData)
@@ -132,7 +134,7 @@ export const updateBudgetItem = createAsyncThunk(
   'engineering/updateBudgetItem',
   async ({ id, updates }, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/budget/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/budget/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
@@ -151,7 +153,7 @@ export const deleteBudgetItem = createAsyncThunk(
   'engineering/deleteBudgetItem',
   async (id, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/budget/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/budget/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -168,7 +170,7 @@ export const addVendorItem = createAsyncThunk(
   'engineering/addVendorItem',
   async (vendorData, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/vendors', {
+      const res = await fetch(`${API_BASE_URL}/vendors`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(vendorData)
@@ -187,7 +189,7 @@ export const updateVendorItem = createAsyncThunk(
   'engineering/updateVendorItem',
   async ({ id, updates }, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/vendors/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/vendors/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(updates)
@@ -206,7 +208,7 @@ export const deleteVendorItem = createAsyncThunk(
   'engineering/deleteVendorItem',
   async (id, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch(`/api/vendors/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_BASE_URL}/vendors/${encodeURIComponent(id)}`, {
         method: 'DELETE'
       });
       const data = await res.json();
@@ -223,7 +225,7 @@ export const uploadExcelSheet = createAsyncThunk(
   'engineering/uploadExcelSheet',
   async (payload, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/upload-excel', {
+      const res = await fetch(`${API_BASE_URL}/upload-excel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -242,7 +244,7 @@ export const resetDatabase = createAsyncThunk(
   'engineering/resetDatabase',
   async (_, { dispatch, rejectWithValue }) => {
     try {
-      const res = await fetch('/api/reset-data', { method: 'POST' });
+      const res = await fetch(`${API_BASE_URL}/reset-data`, { method: 'POST' });
       const data = await res.json();
       if (!data.success) throw new Error(data.error);
       dispatch(fetchLiveEngineeringData());
