@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShoppingCart,
   Target,
   TrendingUp,
   User,
@@ -27,6 +28,7 @@ import CampaignsTab from './CampaignsTab';
 import CustomersTab from './CustomersTab';
 import LeadsPipelineTab from './LeadsPipelineTab';
 import ReportsTab from './ReportsTab';
+import SalesOrdersTab from './SalesOrdersTab';
 import SalesOverviewTab from './SalesOverviewTab';
 import SalesProjectConnectPage from './SalesProjectConnectPage';
 import SalesRecordsTab from './SalesRecordsTab';
@@ -37,6 +39,7 @@ const NAV_ITEMS = [
   { to: '/sales', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/sales/customers', label: 'Customers', icon: Users },
   { to: '/sales/records', label: 'Sales', icon: Receipt },
+  { to: '/sales/orders', label: 'Orders & Inventory', icon: ShoppingCart },
   { to: '/sales/targets', label: 'Targets', icon: Target },
   { to: '/sales/reports', label: 'Reports', icon: FileBarChart2 },
   { to: '/sales/leads', label: 'Leads & Pipeline', icon: TrendingUp },
@@ -434,6 +437,10 @@ export default function SalesPortalApp() {
                   onDataChanged={handleDataChanged}
                 />
               }
+            />
+            <Route
+              path="orders"
+              element={<SalesOrdersTab onDataChanged={handleDataChanged} />}
             />
             <Route
               path="targets"
