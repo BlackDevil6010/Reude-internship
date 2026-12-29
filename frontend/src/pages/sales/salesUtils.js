@@ -4,35 +4,44 @@ export function unwrapList(data) {
   return [];
 }
 
-export function formatCurrency(value, currency = 'USD') {
+export function formatCurrency(value, currency = 'INR') {
   const num = Number(value);
-  if (Number.isNaN(num)) return '$0';
-  return new Intl.NumberFormat('en-US', {
+  if (Number.isNaN(num)) return '₹0.00';
+  return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency,
     maximumFractionDigits: 2,
   }).format(num);
 }
 
-export function formatCompactCurrency(value) {
+export function formatCompactCurrency(value, currency = 'INR') {
   const num = Number(value);
-  if (Number.isNaN(num)) return '$0';
-  return new Intl.NumberFormat('en-US', {
+  if (Number.isNaN(num)) return '₹0';
+  return new Intl.NumberFormat('en-IN', {
     style: 'currency',
-    currency: 'USD',
+    currency,
     maximumFractionDigits: 0,
   }).format(num);
 }
 
 export function formatDate(value) {
   if (!value) return '—';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString('en-US', {
+  const str = String(value);
+  const d = str.length === 10 ? new Date(`${str}T00:00:00`) : new Date(str);
+  if (Number.isNaN(d.getTime())) return str;
+  return d.toLocaleDateString('en-IN', {
     year: 'numeric',
     month: 'short',
-    day: 'numeric',
+    day: '2-digit',
   });
+}
+
+export function displayMonth(month) {
+  if (!month) return '—';
+  const match = /^(\d{4})-(\d{2})$/.exec(String(month));
+  if (!match) return String(month);
+  const parsed = new Date(Number(match[1]), Number(match[2]) - 1, 1);
+  return parsed.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
 }
 
 const STATUS_VARIANT_MAP = {
@@ -51,8 +60,11 @@ const STATUS_VARIANT_MAP = {
   CANCELLED: 'error',
   PLANNED: 'neutral',
   ACTIVE: 'success',
+  INACTIVE: 'neutral',
+  PROSPECT: 'info',
   PAUSED: 'warning',
-  COMPLETED: 'info',
+  PENDING: 'warning',
+  COMPLETED: 'success',
 };
 
 export function getStatusVariant(status) {

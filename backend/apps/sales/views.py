@@ -1,8 +1,10 @@
+from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Count, F, Q, Sum
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncMonth
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import BasePermission, SAFE_METHODS
@@ -20,6 +22,7 @@ from .models import (
     Lead,
     Opportunity,
     SalesOrder,
+    SalesRecord,
     SalesTarget,
 )
 from .serializers import (
@@ -27,6 +30,7 @@ from .serializers import (
     LeadSerializer,
     OpportunitySerializer,
     SalesOrderSerializer,
+    SalesRecordSerializer,
     SalesTargetSerializer,
 )
 from .services import (
@@ -349,6 +353,40 @@ class SalesFulfillmentActionView(APIView):
         )
 
 
+class SalesRecordViewSet(viewsets.ModelViewSet):
+    queryset = SalesRecord.objects.select_related("customer", "created_by").all()
+    serializer_class = SalesRecordSerializer
+    permission_classes = [IsDepartmentMember]
+    department_code = "SALES_MARKETING"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        status_param = params.get("status")
+        if status_param:
+            qs = qs.filter(status=status_param)
+        customer_id = params.get("customer")
+        if customer_id:
+            qs = qs.filter(customer_id=customer_id)
+        search = params.get("search")
+        if search:
+            qs = qs.filter(
+                Q(customer__company_name__icontains=search)
+                | Q(customer__contact_name__icontains=search)
+                | Q(description__icontains=search)
+            )
+        start_date = params.get("start_date")
+        if start_date:
+            qs = qs.filter(sale_date__gte=start_date)
+        end_date = params.get("end_date")
+        if end_date:
+            qs = qs.filter(sale_date__lte=end_date)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(created_by=self.request.user)
+
+
 class SalesTargetViewSet(viewsets.ModelViewSet):
     queryset = SalesTarget.objects.select_related("assigned_to").all()
     serializer_class = SalesTargetSerializer
@@ -393,6 +431,56 @@ class SalesDashboardView(APIView):
             "items__product"
         )[:5]
 
+        all_records = SalesRecord.objects.all()
+        completed_records = all_records.filter(status=SalesRecord.Status.COMPLETED)
+        completed_records_revenue = completed_records.aggregate(
+            total=Coalesce(Sum("amount"), Decimal("0.00"))
+        )["total"]
+        recent_records = SalesRecord.objects.select_related("customer", "created_by")[:5]
+
+        today = timezone.localdate()
+        month_starts = []
+        year, month = today.year, today.month
+        for _ in range(6):
+            month_starts.append(date(year, month, 1))
+            month -= 1
+            if month == 0:
+                month = 12
+                year -= 1
+        month_starts.reverse()
+        six_months_ago = month_starts[0]
+
+        records_by_month = {
+            row["month"].strftime("%Y-%m"): row["total"]
+            for row in completed_records.filter(sale_date__gte=six_months_ago)
+            .annotate(month=TruncMonth("sale_date"))
+            .values("month")
+            .annotate(total=Coalesce(Sum("amount"), Decimal("0.00")))
+            if row["month"]
+        }
+        orders_by_month = {
+            row["month"].strftime("%Y-%m"): row["total"]
+            for row in confirmed_or_fulfilled.filter(ordered_at__date__gte=six_months_ago)
+            .annotate(month=TruncMonth("ordered_at"))
+            .values("month")
+            .annotate(total=Coalesce(Sum("total_amount"), Decimal("0.00")))
+            if row["month"]
+        }
+        monthly_revenue = []
+        for m in month_starts:
+            key = m.strftime("%Y-%m")
+            rec_rev = records_by_month.get(key, Decimal("0.00"))
+            ord_rev = orders_by_month.get(key, Decimal("0.00"))
+            monthly_revenue.append(
+                {
+                    "month": key,
+                    "label": m.strftime("%b %Y"),
+                    "revenue": str((rec_rev + ord_rev).quantize(Decimal("0.01"))),
+                    "records_revenue": str(rec_rev.quantize(Decimal("0.01"))),
+                    "orders_revenue": str(ord_rev.quantize(Decimal("0.01"))),
+                }
+            )
+
         return Response(
             {
                 "total_customers": Customer.objects.filter(
@@ -415,6 +503,13 @@ class SalesDashboardView(APIView):
                 ).count(),
                 "total_sales_revenue": str(revenue),
                 "recent_orders": SalesOrderSerializer(recent_orders, many=True).data,
+                "recent_records": SalesRecordSerializer(recent_records, many=True).data,
+                "completed_sales_revenue": str(
+                    completed_records_revenue.quantize(Decimal("0.01"))
+                ),
+                "total_sales_records": all_records.count(),
+                "completed_sales_records": completed_records.count(),
+                "monthly_revenue": monthly_revenue,
             }
         )
 
@@ -426,20 +521,106 @@ class SalesReportView(APIView):
     department_code = "SALES_MARKETING"
 
     def get(self, request):
+        start_date = request.query_params.get("start_date")
+        end_date = request.query_params.get("end_date")
+
+        orders_qs = SalesOrder.objects.all()
+        opps_qs = Opportunity.objects.all()
+        leads_qs = Lead.objects.all()
+        records_qs = SalesRecord.objects.all()
+
+        if start_date:
+            orders_qs = orders_qs.filter(ordered_at__date__gte=start_date)
+            opps_qs = opps_qs.filter(created_at__date__gte=start_date)
+            leads_qs = leads_qs.filter(created_at__date__gte=start_date)
+            records_qs = records_qs.filter(sale_date__gte=start_date)
+        if end_date:
+            orders_qs = orders_qs.filter(ordered_at__date__lte=end_date)
+            opps_qs = opps_qs.filter(created_at__date__lte=end_date)
+            leads_qs = leads_qs.filter(created_at__date__lte=end_date)
+            records_qs = records_qs.filter(sale_date__lte=end_date)
+
         orders_by_status = list(
-            SalesOrder.objects.values("status").annotate(
+            orders_qs.values("status").annotate(
                 count=Count("id"),
                 total_amount=Coalesce(Sum("total_amount"), Decimal("0.00")),
             )
         )
         pipeline_by_stage = list(
-            Opportunity.objects.values("stage").annotate(
+            opps_qs.values("stage").annotate(
                 count=Count("id"),
                 total_value=Coalesce(Sum("value"), Decimal("0.00")),
             )
         )
-        leads_by_status = list(Lead.objects.values("status").annotate(count=Count("id")))
+        leads_by_status = list(leads_qs.values("status").annotate(count=Count("id")))
         targets = SalesTargetSerializer(SalesTarget.objects.all(), many=True).data
+
+        completed_records_qs = records_qs.filter(status=SalesRecord.Status.COMPLETED)
+        total_sales = records_qs.count()
+        completed_sales = completed_records_qs.count()
+        completed_revenue = completed_records_qs.aggregate(
+            total=Coalesce(Sum("amount"), Decimal("0.00"))
+        )["total"]
+        average_completed_sale = (
+            (completed_revenue / Decimal(completed_sales)).quantize(Decimal("0.01"))
+            if completed_sales > 0
+            else Decimal("0.00")
+        )
+        total_target_value = SalesTarget.objects.aggregate(
+            total=Coalesce(Sum("target_amount"), Decimal("0.00"))
+        )["total"]
+
+        monthly_sales_rows = (
+            records_qs.annotate(month=TruncMonth("sale_date"))
+            .values("month")
+            .annotate(
+                count=Count("id"),
+                total_amount=Coalesce(Sum("amount"), Decimal("0.00")),
+                completed_amount=Coalesce(
+                    Sum("amount", filter=Q(status=SalesRecord.Status.COMPLETED)),
+                    Decimal("0.00"),
+                ),
+            )
+            .order_by("month")
+        )
+        monthly_sales = [
+            {
+                "month": row["month"].strftime("%Y-%m") if row["month"] else None,
+                "label": row["month"].strftime("%b %Y") if row["month"] else None,
+                "count": row["count"],
+                "total_amount": str(row["total_amount"].quantize(Decimal("0.01"))),
+                "completed_amount": str(
+                    row["completed_amount"].quantize(Decimal("0.01"))
+                ),
+            }
+            for row in monthly_sales_rows
+        ]
+
+        sales_status = [
+            {
+                "status": row["status"],
+                "count": row["count"],
+                "total_amount": str(row["total_amount"].quantize(Decimal("0.01"))),
+            }
+            for row in records_qs.values("status").annotate(
+                count=Count("id"),
+                total_amount=Coalesce(Sum("amount"), Decimal("0.00")),
+            )
+        ]
+
+        target_performance = [
+            {
+                "id": str(t["id"]),
+                "title": t["title"],
+                "period_start": t["period_start"],
+                "period_end": t["period_end"],
+                "target_amount": t["target_amount"],
+                "actual_revenue": t["actual_revenue"],
+                "remaining_amount": t["remaining_amount"],
+                "achievement_percentage": t["achievement_percentage"],
+            }
+            for t in targets
+        ]
 
         return Response(
             {
@@ -447,6 +628,20 @@ class SalesReportView(APIView):
                 "pipeline_by_stage": pipeline_by_stage,
                 "leads_by_status": leads_by_status,
                 "targets": targets,
+                "summary": {
+                    "total_sales": total_sales,
+                    "completed_sales": completed_sales,
+                    "completed_revenue": str(
+                        completed_revenue.quantize(Decimal("0.01"))
+                    ),
+                    "average_completed_sale": str(average_completed_sale),
+                    "total_target_value": str(
+                        total_target_value.quantize(Decimal("0.01"))
+                    ),
+                },
+                "monthly_sales": monthly_sales,
+                "sales_status": sales_status,
+                "target_performance": target_performance,
             }
         )
 

@@ -12,7 +12,7 @@ import {
   GrowthIntelligencePage,
   TeamPage,
 } from './pages/admin';
-import { SalesDashboardPage, SalesProjectConnectPage } from './pages/sales';
+import { SalesPortalApp } from './pages/sales';
 import { FinanceDashboardPage } from './pages/finance';
 import { ProjectsDashboardPage, ProjectsPortalApp } from './pages/projects';
 import InventoryInternApp from './pages/inventory/intern/InventoryInternApp';
@@ -90,26 +90,6 @@ export default function App() {
 
             {/* Department Dashboards (inside AppLayout) */}
             <Route
-              path="/sales"
-              element={
-                <ProtectedRoute
-                  allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}
-                >
-                  <SalesDashboardPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/sales/project-connect"
-              element={
-                <ProtectedRoute
-                  allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}
-                >
-                  <SalesProjectConnectPage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
               path="/finance"
               element={
                 <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.FINANCE]}>
@@ -121,6 +101,16 @@ export default function App() {
             {/* Internal Communications (all authenticated users) */}
             <Route path="/communications" element={<CommunicationsPage />} />
           </Route>
+
+          {/* Full Sales & Marketing Portal (has its own Sidebar & Header) */}
+          <Route
+            path="/sales/*"
+            element={
+              <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}>
+                <SalesPortalApp />
+              </ProtectedRoute>
+            }
+          />
 
           {/* Full Projects Portal (has its own Sidebar & Header) */}
           <Route

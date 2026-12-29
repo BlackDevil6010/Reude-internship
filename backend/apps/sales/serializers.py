@@ -1,6 +1,8 @@
 from decimal import Decimal
 
 from django.db import transaction
+from django.db.models import Sum
+from django.db.models.functions import Coalesce
 from rest_framework import serializers
 
 from .models import (
@@ -9,6 +11,7 @@ from .models import (
     Opportunity,
     SalesOrder,
     SalesOrderItem,
+    SalesRecord,
     SalesTarget,
 )
 
@@ -197,6 +200,37 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         return instance
 
 
+class SalesRecordSerializer(serializers.ModelSerializer):
+    customer_name = serializers.CharField(
+        source="customer.company_name", read_only=True
+    )
+    created_by_email = serializers.EmailField(
+        source="created_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SalesRecord
+        fields = [
+            "id",
+            "customer",
+            "customer_name",
+            "sale_date",
+            "amount",
+            "status",
+            "description",
+            "created_by",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "created_by", "created_at", "updated_at"]
+
+    def validate_amount(self, value):
+        if value < Decimal("0.00"):
+            raise serializers.ValidationError("Amount cannot be negative.")
+        return value
+
+
 class SalesTargetSerializer(serializers.ModelSerializer):
     assigned_to_email = serializers.EmailField(
         source="assigned_to.email", read_only=True, default=None
@@ -204,6 +238,9 @@ class SalesTargetSerializer(serializers.ModelSerializer):
     attainment_percentage = serializers.DecimalField(
         max_digits=7, decimal_places=2, read_only=True
     )
+    actual_revenue = serializers.SerializerMethodField()
+    remaining_amount = serializers.SerializerMethodField()
+    achievement_percentage = serializers.SerializerMethodField()
 
     class Meta:
         model = SalesTarget
@@ -215,6 +252,9 @@ class SalesTargetSerializer(serializers.ModelSerializer):
             "target_amount",
             "achieved_amount",
             "attainment_percentage",
+            "actual_revenue",
+            "remaining_amount",
+            "achievement_percentage",
             "assigned_to",
             "assigned_to_email",
             "notes",
@@ -222,3 +262,51 @@ class SalesTargetSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def _get_actual_revenue_decimal(self, obj: SalesTarget) -> Decimal:
+        cache_attr = "_cached_actual_revenue"
+        if hasattr(obj, cache_attr):
+            return getattr(obj, cache_attr)
+
+        records_total = SalesRecord.objects.filter(
+            status=SalesRecord.Status.COMPLETED,
+            sale_date__gte=obj.period_start,
+            sale_date__lte=obj.period_end,
+        ).aggregate(total=Coalesce(Sum("amount"), Decimal("0.00")))["total"]
+
+        orders_total = SalesOrder.objects.filter(
+            status__in=[SalesOrder.Status.CONFIRMED, SalesOrder.Status.FULFILLED],
+            ordered_at__date__gte=obj.period_start,
+            ordered_at__date__lte=obj.period_end,
+        ).aggregate(total=Coalesce(Sum("total_amount"), Decimal("0.00")))["total"]
+
+        computed = records_total + orders_total
+        if computed > Decimal("0.00"):
+            actual = computed
+        elif obj.achieved_amount and obj.achieved_amount > Decimal("0.00"):
+            actual = obj.achieved_amount
+        else:
+            actual = Decimal("0.00")
+
+        actual = actual.quantize(Decimal("0.01"))
+        setattr(obj, cache_attr, actual)
+        return actual
+
+    def get_actual_revenue(self, obj: SalesTarget) -> str:
+        return str(self._get_actual_revenue_decimal(obj))
+
+    def get_remaining_amount(self, obj: SalesTarget) -> str:
+        actual = self._get_actual_revenue_decimal(obj)
+        remaining = max(obj.target_amount - actual, Decimal("0.00")).quantize(
+            Decimal("0.01")
+        )
+        return str(remaining)
+
+    def get_achievement_percentage(self, obj: SalesTarget) -> str:
+        if not obj.target_amount or obj.target_amount <= Decimal("0.00"):
+            return "0.00"
+        actual = self._get_actual_revenue_decimal(obj)
+        pct = ((actual / obj.target_amount) * Decimal("100")).quantize(
+            Decimal("0.01")
+        )
+        return str(pct)

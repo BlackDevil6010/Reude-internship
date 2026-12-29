@@ -11,6 +11,7 @@ from .views import (
     SalesOrderViewSet,
     SalesProjectConnectDetailView,
     SalesProjectConnectView,
+    SalesRecordViewSet,
     SalesReportView,
     SalesTargetViewSet,
 )
@@ -20,6 +21,7 @@ router.register(r"customers", CustomerViewSet, basename="sales-customer")
 router.register(r"leads", LeadViewSet, basename="sales-lead")
 router.register(r"opportunities", OpportunityViewSet, basename="sales-opportunity")
 router.register(r"orders", SalesOrderViewSet, basename="sales-order")
+router.register(r"records", SalesRecordViewSet, basename="sales-record")
 router.register(r"targets", SalesTargetViewSet, basename="sales-target")
 
 urlpatterns = [
