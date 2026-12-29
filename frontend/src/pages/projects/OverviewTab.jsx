@@ -39,7 +39,7 @@ const STATUS_COLORS = [
   { key: 'delayed', label: 'Delayed', color: '#DC2626' },
 ];
 
-export default function OverviewTab({ refreshKey }) {
+export default function OverviewTab({ refreshKey, readOnly = false }) {
   const navigate = useNavigate();
   const [dashboard, setDashboard] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -132,13 +132,15 @@ export default function OverviewTab({ refreshKey }) {
               </h2>
               <p className="text-xs text-gray-500">Portfolio distribution across lifecycle stages</p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/projects/board')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-reude-orange hover:text-reude-orange-dark"
-            >
-              Open Board <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => navigate('/projects/board')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-reude-orange hover:text-reude-orange-dark"
+              >
+                Open Board <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {statusChartData.length === 0 ? (
@@ -182,13 +184,15 @@ export default function OverviewTab({ refreshKey }) {
               </h2>
               <p className="text-xs text-gray-500">Pending vs completed tasks per team member</p>
             </div>
-            <button
-              type="button"
-              onClick={() => navigate('/projects/workload')}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-reude-orange hover:text-reude-orange-dark"
-            >
-              Team View <ArrowRight className="h-3.5 w-3.5" />
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                onClick={() => navigate('/projects/workload')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-reude-orange hover:text-reude-orange-dark"
+              >
+                Team View <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
 
           {workloadData.length === 0 ? (
@@ -248,8 +252,8 @@ export default function OverviewTab({ refreshKey }) {
                   return (
                     <tr
                       key={p.id}
-                      onClick={() => navigate(`/projects/detail/${p.id}`)}
-                      className="hover:bg-gray-50 cursor-pointer transition-colors"
+                      onClick={!readOnly ? () => navigate(`/projects/detail/${p.id}`) : undefined}
+                      className={readOnly ? 'hover:bg-gray-50 transition-colors' : 'hover:bg-gray-50 cursor-pointer transition-colors'}
                     >
                       <td className="px-4 py-3">
                         <span className="font-mono text-xs text-gray-400 mr-2">{p.code}</span>

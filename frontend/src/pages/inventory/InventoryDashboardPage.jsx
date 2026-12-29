@@ -42,7 +42,7 @@ import {
 
 const PIE_COLORS = ['#FF6F03', '#2563EB', '#16A34A', '#D97706', '#6B7280'];
 
-export default function InventoryDashboardPage() {
+export default function InventoryDashboardPage({ readOnly = false }) {
   const { user } = useAuth();
   const [dashboard, setDashboard] = useState(null);
   const [products, setProducts] = useState([]);
@@ -151,22 +151,24 @@ export default function InventoryDashboardPage() {
         onRefresh={fetchDashboard}
       />
 
-      <div className="flex flex-wrap gap-2">
-        {quickLinks.map((item) => {
-          const Icon = item.icon;
-          return (
-            <Link
-              key={item.to}
-              to={item.to}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-reude-charcoal hover:border-reude-orange hover:text-reude-orange transition-colors shadow-sm"
-            >
-              <Icon className="h-3.5 w-3.5" />
-              {item.label}
-              <ArrowRight className="h-3 w-3 opacity-60" />
-            </Link>
-          );
-        })}
-      </div>
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          {quickLinks.map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white border border-gray-200 text-xs font-semibold text-reude-charcoal hover:border-reude-orange hover:text-reude-orange transition-colors shadow-sm"
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+                <ArrowRight className="h-3 w-3 opacity-60" />
+              </Link>
+            );
+          })}
+        </div>
+      )}
 
       {loading && !dashboard ? (
         <div className="py-16">
@@ -280,12 +282,14 @@ export default function InventoryDashboardPage() {
                     Low-Stock Alerts
                   </h2>
                 </div>
-                <Link
-                  to="/inventory/procurement"
-                  className="text-xs font-semibold text-reude-orange hover:underline"
-                >
-                  Create Purchase Request
-                </Link>
+                {!readOnly && (
+                  <Link
+                    to="/inventory/procurement"
+                    className="text-xs font-semibold text-reude-orange hover:underline"
+                  >
+                    Create Purchase Request
+                  </Link>
+                )}
               </div>
               {lowStockAlerts.length === 0 ? (
                 <EmptyState
@@ -329,12 +333,14 @@ export default function InventoryDashboardPage() {
                     Recent Stock Movements
                   </h2>
                 </div>
-                <Link
-                  to="/inventory/movements"
-                  className="text-xs font-semibold text-reude-orange hover:underline"
-                >
-                  Full Ledger
-                </Link>
+                {!readOnly && (
+                  <Link
+                    to="/inventory/movements"
+                    className="text-xs font-semibold text-reude-orange hover:underline"
+                  >
+                    Full Ledger
+                  </Link>
+                )}
               </div>
               {recentMovements.length === 0 ? (
                 <EmptyState

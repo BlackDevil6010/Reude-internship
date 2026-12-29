@@ -8,6 +8,7 @@ import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
 import ChangePasswordPage from './pages/auth/ChangePasswordPage';
 import UnauthorizedPage from './pages/UnauthorizedPage';
 import {
+  AdminDepartmentDashboard,
   CompanyOverviewPage,
   GrowthIntelligencePage,
   TeamPage,
@@ -30,6 +31,18 @@ function RootRedirect() {
   }
 
   return <Navigate to={isAuthenticated ? defaultPortalPath : '/login'} replace />;
+}
+
+function DepartmentPortalSwitch({ department, portal }) {
+  const { isSuperAdmin } = useAuth();
+  if (isSuperAdmin) {
+    return (
+      <AppLayout>
+        <AdminDepartmentDashboard department={department} />
+      </AppLayout>
+    );
+  }
+  return portal;
 }
 
 export default function App() {
@@ -102,32 +115,41 @@ export default function App() {
             <Route path="/communications" element={<CommunicationsPage />} />
           </Route>
 
-          {/* Full Sales & Marketing Portal (has its own Sidebar & Header) */}
+          {/* Sales & Marketing: Admin sees read-only dashboard inside AppLayout; dept users get full portal */}
           <Route
             path="/sales/*"
             element={
               <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.SALES_MARKETING]}>
-                <SalesPortalApp />
+                <DepartmentPortalSwitch
+                  department="sales"
+                  portal={<SalesPortalApp />}
+                />
               </ProtectedRoute>
             }
           />
 
-          {/* Full Projects Portal (has its own Sidebar & Header) */}
+          {/* Projects: Admin sees read-only dashboard inside AppLayout; dept users get full portal */}
           <Route
             path="/projects/*"
             element={
               <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.PROJECTS]}>
-                <ProjectsPortalApp />
+                <DepartmentPortalSwitch
+                  department="projects"
+                  portal={<ProjectsPortalApp />}
+                />
               </ProtectedRoute>
             }
           />
 
-          {/* Full Reude_Intern Inventory Portal (has its own Sidebar, TopHeader, Footer) */}
+          {/* Inventory: Admin sees read-only dashboard inside AppLayout; dept users get full portal */}
           <Route
             path="/inventory/*"
             element={
               <ProtectedRoute allowedDepartments={[DEPARTMENT_CODES.INVENTORY]}>
-                <InventoryInternApp />
+                <DepartmentPortalSwitch
+                  department="inventory"
+                  portal={<InventoryInternApp />}
+                />
               </ProtectedRoute>
             }
           />
