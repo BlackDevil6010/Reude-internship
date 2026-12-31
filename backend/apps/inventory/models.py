@@ -61,6 +61,8 @@ class Product(models.Model):
     reorder_level = models.DecimalField(
         max_digits=14, decimal_places=2, default=Decimal("0.00")
     )
+    supplier = models.CharField(max_length=255, blank=True, default="")
+    location = models.CharField(max_length=255, blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -176,3 +178,216 @@ class DailyStockSnapshot(models.Model):
 
     def __str__(self):
         return f"{self.product.sku} @ {self.snapshot_date} (close: {self.closing_stock})"
+
+
+class InventoryInvoice(models.Model):
+    """Dispatch / sales invoice created by Inventory that atomically deducts/restores stock."""
+
+    class Status(models.TextChoices):
+        DRAFT = "DRAFT", "Draft"
+        PENDING = "PENDING", "Pending"
+        PAID = "PAID", "Paid"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice_number = models.CharField(max_length=64, unique=True, db_index=True)
+    invoice_date = models.DateField(db_index=True)
+    customer_name = models.CharField(max_length=255)
+    customer_email = models.CharField(max_length=255, blank=True, default="")
+    customer_phone = models.CharField(max_length=64, blank=True, default="")
+    customer_address = models.TextField(blank=True, default="")
+    subtotal = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    tax_rate = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("0.00")
+    )
+    tax_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    discount_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    total_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    currency = models.CharField(max_length=12, default="INR")
+    status = models.CharField(
+        max_length=20,
+        choices=Status.choices,
+        default=Status.PENDING,
+        db_index=True,
+    )
+    payment_method = models.CharField(max_length=100, blank=True, default="")
+    notes = models.TextField(blank=True, default="")
+    stock_deducted = models.BooleanField(default=False)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inventory_invoices",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.invoice_number} - {self.customer_name} ({self.status})"
+
+
+class InventoryInvoiceItem(models.Model):
+    """Line item belonging to an InventoryInvoice."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice = models.ForeignKey(
+        InventoryInvoice,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name="invoice_items",
+    )
+    product_sku = models.CharField(max_length=64, blank=True, default="")
+    product_name = models.CharField(max_length=200, blank=True, default="")
+    unit = models.CharField(max_length=32, default="pcs")
+    quantity = models.DecimalField(max_digits=14, decimal_places=2)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2)
+    line_total = models.DecimalField(max_digits=14, decimal_places=2)
+
+    class Meta:
+        ordering = ["id"]
+
+    def save(self, *args, **kwargs):
+        if self.product_id:
+            if not self.product_sku:
+                self.product_sku = self.product.sku
+            if not self.product_name:
+                self.product_name = self.product.name
+        self.line_total = (self.quantity or Decimal("0.00")) * (
+            self.unit_price or Decimal("0.00")
+        )
+        super().save(*args, **kwargs)
+
+    def __str__(self):
+        return f"{self.product_sku} x {self.quantity}"
+
+
+class SalesForecast(models.Model):
+    """Early S&OP demand forecast signal for inventory planning."""
+
+    class Confidence(models.TextChoices):
+        HIGH = "HIGH", "High"
+        MEDIUM = "MEDIUM", "Medium"
+        LOW = "LOW", "Low"
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        CONVERTED = "CONVERTED", "Converted"
+        ARCHIVED = "ARCHIVED", "Archived"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="sales_forecasts",
+    )
+    customer_segment = models.CharField(max_length=255, default="Enterprise Sales")
+    expected_qty = models.DecimalField(max_digits=14, decimal_places=2)
+    expected_date = models.DateField(db_index=True)
+    confidence = models.CharField(
+        max_length=16,
+        choices=Confidence.choices,
+        default=Confidence.MEDIUM,
+    )
+    status = models.CharField(
+        max_length=16,
+        choices=Status.choices,
+        default=Status.ACTIVE,
+        db_index=True,
+    )
+    notes = models.TextField(blank=True, default="")
+    submitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="sales_forecasts",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"Forecast {self.product.sku} x {self.expected_qty} ({self.status})"
+
+
+class InventorySettings(models.Model):
+    """Singleton org-wide inventory and invoice settings."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    singleton_key = models.CharField(max_length=32, unique=True, default="default")
+    company_name = models.CharField(
+        max_length=255, default="REUDE Technologies Private Limited"
+    )
+    tagline = models.CharField(
+        max_length=255,
+        blank=True,
+        default="Engineering & Advanced Hardware Systems",
+    )
+    email = models.CharField(max_length=255, blank=True, default="contact@reude.in")
+    phone = models.CharField(max_length=64, blank=True, default="+91 44 2847 1920")
+    address = models.TextField(
+        blank=True,
+        default="REUDE Tech Park, Guindy Industrial Estate, Chennai, Tamil Nadu 600032",
+    )
+    website = models.CharField(max_length=255, blank=True, default="https://reude.in/")
+    tax_id = models.CharField(
+        max_length=64, blank=True, default="GSTIN33AABCR1234F1Z8"
+    )
+    invoice_prefix = models.CharField(max_length=32, default="INV-")
+    next_invoice_number = models.PositiveIntegerField(default=1001)
+    default_tax_rate = models.DecimalField(
+        max_digits=6, decimal_places=2, default=Decimal("18.00")
+    )
+    default_tax_label = models.CharField(max_length=32, default="GST")
+    default_payment_terms = models.CharField(
+        max_length=120, default="Due on Receipt"
+    )
+    default_notes = models.TextField(
+        blank=True,
+        default=(
+            "Goods once sold cannot be returned without prior written authorization. "
+            "Payment accepted via RTGS/NEFT or corporate card."
+        ),
+    )
+    default_reorder_level = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("5.00")
+    )
+    default_unit = models.CharField(max_length=32, default="units")
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="inventory_settings_updates",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name_plural = "Inventory Settings"
+
+    @classmethod
+    def get_solo(cls):
+        obj, _ = cls.objects.get_or_create(singleton_key="default")
+        return obj
+
+    def __str__(self):
+        return f"InventorySettings ({self.company_name})"
+

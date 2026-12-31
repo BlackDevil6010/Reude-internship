@@ -73,7 +73,7 @@ export default function ProductDetailDrawer({
                 Product Specifications
               </h2>
               <p className="text-[11px] font-mono text-slate-400">
-                SKU: {product.id}
+                SKU: {product.sku || product.id}
               </p>
             </div>
           </div>
@@ -213,7 +213,7 @@ export default function ProductDetailDrawer({
                     className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-amber-800/50 flex items-center justify-between text-xs"
                   >
                     <div>
-                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{sim.id}</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{sim.sku || sim.id}</span>
                       <span className="text-slate-400 ml-2 text-[11px]">Category: {sim.category}</span>
                     </div>
                     <div className="text-right">

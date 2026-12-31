@@ -7,11 +7,15 @@ from .views import (
     DailyStockSnapshotCreateView,
     DemandPlanningView,
     InventoryDashboardView,
+    InventoryHistoryView,
+    InventoryInvoiceViewSet,
     InventoryProjectRequestActionView,
     InventoryProjectRequestsView,
     InventoryReportView,
+    InventorySettingsView,
     ProductCategoryViewSet,
     ProductViewSet,
+    SalesForecastViewSet,
     StockTransactionViewSet,
     WeeklyStockPlanningView,
 )
@@ -20,10 +24,14 @@ router = DefaultRouter()
 router.register(r"categories", ProductCategoryViewSet, basename="inventory-category")
 router.register(r"products", ProductViewSet, basename="inventory-product")
 router.register(r"stock-transactions", StockTransactionViewSet, basename="inventory-stock-transaction")
+router.register(r"invoices", InventoryInvoiceViewSet, basename="inventory-invoice")
+router.register(r"planning/forecasts", SalesForecastViewSet, basename="inventory-planning-forecast")
 
 urlpatterns = [
     path("dashboard/", InventoryDashboardView.as_view(), name="inventory-dashboard"),
     path("reports/", InventoryReportView.as_view(), name="inventory-reports"),
+    path("history/", InventoryHistoryView.as_view(), name="inventory-history"),
+    path("settings/", InventorySettingsView.as_view(), name="inventory-settings"),
     path("catalog-options/", CatalogOptionsView.as_view(), name="inventory-catalog-options"),
     path("planning/daily-stock/", DailyStockPlanningView.as_view(), name="inventory-planning-daily-stock"),
     path("planning/daily-stock/snapshot/", DailyStockSnapshotCreateView.as_view(), name="inventory-planning-daily-stock-snapshot"),

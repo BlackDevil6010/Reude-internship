@@ -1,12 +1,12 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { clearHistory } from '../redux/slices/historySlice.js';
+import { fetchHistory } from '../redux/slices/historySlice.js';
 import {
   History,
   Search,
   Filter,
   Download,
-  Trash2,
+  RefreshCw,
   Calendar,
   Clock,
   User,
@@ -24,10 +24,14 @@ import {
 export default function HistoryPage() {
   const dispatch = useDispatch();
   const logs = useSelector(state => state.history.logs || []);
+  const loading = useSelector(state => state.history.loading);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('ALL');
-  const [isClearModalOpen, setIsClearModalOpen] = useState(false);
+
+  useEffect(() => {
+    dispatch(fetchHistory());
+  }, [dispatch]);
 
   // Filter logs
   const filteredLogs = useMemo(() => {
@@ -133,12 +137,12 @@ export default function HistoryPage() {
 
           <button
             type="button"
-            onClick={() => setIsClearModalOpen(true)}
-            disabled={logs.length === 0}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900 text-xs font-semibold rounded-lg shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+            onClick={() => dispatch(fetchHistory({ type: filterType, search: searchTerm }))}
+            disabled={loading}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg shadow-xs transition-all disabled:opacity-50 cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
-            <span>Clear Log</span>
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
           </button>
         </div>
       </div>
@@ -271,45 +275,6 @@ export default function HistoryPage() {
           </div>
         )}
       </div>
-
-      {/* Clear History Confirmation Modal */}
-      {isClearModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl max-w-md w-full border border-slate-200 dark:border-slate-800 shadow-xl p-6">
-            <div className="flex items-center gap-3 text-red-600 dark:text-red-400 mb-3">
-              <div className="p-2.5 bg-red-50 dark:bg-red-950/50 rounded-full">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">Clear Audit Trail?</h3>
-            </div>
-
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Are you sure you want to clear all logged audit activities? This action cannot be undone. Consider downloading a CSV backup before proceeding.
-            </p>
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setIsClearModalOpen(false)}
-                className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  dispatch(clearHistory());
-                  setIsClearModalOpen(false);
-                }}
-                className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-sm cursor-pointer"
-              >
-                Clear All Logs
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
     </div>
   );
 }

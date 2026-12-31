@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { adjustStock } from '../redux/slices/productsSlice.js';
-import { addMovement } from '../redux/slices/inventory.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import ProductEntryInput from '../components/ProductEntryInput.jsx';
 import {
@@ -35,6 +34,8 @@ export default function StockOutPage({ onNavigate }) {
 
   const [errors, setErrors] = useState({});
   const [successMsg, setSuccessMsg] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   // Selected product
   const selectedProduct = useMemo(() => {
@@ -66,46 +67,44 @@ export default function StockOutPage({ onNavigate }) {
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
     const qty = Number(formData.quantity);
-    const movementId = `OUT-${Date.now().toString().slice(-5)}`;
     const finalProductId = selectedProduct?.id || formData.productId;
+    const notesText = `${formData.recipient ? `Issued to: ${formData.recipient.trim()} | ` : ''}${formData.notes.trim() || 'Outward dispatch'}`;
 
-    // 1. Dispatch Stock Adjustment (-delta)
-    dispatch(adjustStock({
-      productId: finalProductId,
-      productName: formData.productName || selectedProduct?.name,
-      delta: -qty
-    }));
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      await dispatch(adjustStock({
+        productId: finalProductId,
+        delta: -qty,
+        txType: 'OUT',
+        referenceType: 'Dispatch',
+        referenceId: formData.reference.trim(),
+        notes: notesText,
+      })).unwrap();
 
-    // 2. Dispatch Movement Audit Log
-    dispatch(addMovement({
-      id: movementId,
-      productId: finalProductId,
-      type: 'OUT',
-      quantity: qty,
-      date: formData.date,
-      reference: formData.reference.trim(),
-      notes: `${formData.recipient ? `Issued to: ${formData.recipient.trim()} | ` : ''}${formData.notes.trim() || 'Outward dispatch'}`
-    }));
+      setSuccessMsg(`Successfully dispatched ${qty} units of ${selectedProduct?.name || formData.productName}. Stock deducted in real-time.`);
+      setTimeout(() => setSuccessMsg(''), 4500);
 
-    setSuccessMsg(`Successfully dispatched ${qty} units of ${selectedProduct?.name || formData.productName}. Stock deducted in real-time.`);
-    setTimeout(() => setSuccessMsg(''), 4500);
-
-    // Reset Form
-    setFormData({
-      productId: '',
-      productName: '',
-      quantity: 1,
-      recipient: '',
-      reference: '',
-      date: new Date().toISOString().split('T')[0],
-      notes: ''
-    });
-    setErrors({});
+      setFormData({
+        productId: '',
+        productName: '',
+        quantity: 1,
+        recipient: '',
+        reference: '',
+        date: new Date().toISOString().split('T')[0],
+        notes: ''
+      });
+      setErrors({});
+    } catch (err) {
+      setSubmitError(typeof err === 'string' ? err : err?.message || 'Failed to record outward dispatch.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -140,6 +139,13 @@ export default function StockOutPage({ onNavigate }) {
         <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-2 font-medium">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {submitError && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center gap-2 font-medium">
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+          <span>{submitError}</span>
         </div>
       )}
 
@@ -286,10 +292,11 @@ export default function StockOutPage({ onNavigate }) {
             <div className="pt-2">
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                disabled={submitting}
+                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <ArrowUpRight className="w-4 h-4" />
-                <span>Confirm Outward Stock Dispatch</span>
+                <span>{submitting ? 'Recording Dispatch...' : 'Confirm Outward Stock Dispatch'}</span>
               </button>
             </div>
 

@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { adjustStock } from '../redux/slices/productsSlice.js';
-import { addMovement } from '../redux/slices/inventory.js';
-import { logActivity } from '../redux/slices/historySlice.js';
+import * as productsActions from '../redux/slices/productsSlice.js';
+import * as inventoryActions from '../redux/slices/inventory.js';
+import { logActivity, fetchHistory } from '../redux/slices/historySlice.js';
 import {
   fetchTeamHubMessages,
   fetchSalesFulfillmentQueue,
   fetchProjectRequests,
+  fetchPurchaseRequests,
+  fetchSalesForecasts,
   addPurchaseRequest,
   updatePurchaseRequestStatus,
-  addTeamMessage
+  addTeamMessage,
+  postTeamHubMessage
 } from '../redux/slices/planningSlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import { computeDemandReport } from '../utils/stockPlanning.js';
@@ -61,6 +64,8 @@ export default function TeamHubPage({ onNavigate }) {
     dispatch(fetchTeamHubMessages());
     dispatch(fetchSalesFulfillmentQueue());
     dispatch(fetchProjectRequests());
+    dispatch(fetchPurchaseRequests());
+    dispatch(fetchSalesForecasts());
   }, [dispatch]);
 
   const demand = useMemo(
@@ -77,22 +82,26 @@ export default function TeamHubPage({ onNavigate }) {
   // Real-world S&OP action: Receive Goods (GRN -> Stock IN + Notify Sales & Projects!)
   const handleReceiveGRN = (pr) => {
     const grnNumber = `GRN-${Date.now().toString().slice(-6)}`;
-    dispatch(adjustStock({
-      productId: pr.productId || pr.sku,
-      delta: Number(pr.quantity),
-      reason: `Goods Receipt ${grnNumber} (${pr.requestNumber})`
-    }));
-    dispatch(addMovement({
-      id: `MOV-${Date.now()}`,
-      productId: pr.productId || pr.sku,
-      sku: pr.sku,
-      productName: pr.productName,
-      type: 'IN',
-      quantity: Number(pr.quantity),
-      reason: `GRN Received into Inventory (${pr.requestNumber})`,
-      reference: grnNumber,
-      timestamp: new Date().toISOString()
-    }));
+    if (typeof productsActions.adjustStock === 'function') {
+      dispatch(productsActions.adjustStock({
+        productId: pr.productId || pr.sku,
+        delta: Number(pr.quantity),
+        reason: `Goods Receipt ${grnNumber} (${pr.requestNumber})`
+      }));
+    }
+    if (typeof inventoryActions.addMovement === 'function') {
+      dispatch(inventoryActions.addMovement({
+        id: `MOV-${Date.now()}`,
+        productId: pr.productId || pr.sku,
+        sku: pr.sku,
+        productName: pr.productName,
+        type: 'IN',
+        quantity: Number(pr.quantity),
+        reason: `GRN Received into Inventory (${pr.requestNumber})`,
+        reference: grnNumber,
+        timestamp: new Date().toISOString()
+      }));
+    }
     dispatch(updatePurchaseRequestStatus({ id: pr.id, status: 'RECEIVED', grnNumber }));
     dispatch(logActivity({
       type: 'IN',
@@ -103,7 +112,7 @@ export default function TeamHubPage({ onNavigate }) {
       badgeColor: 'green'
     }));
     // Broadcast stock arrival to ALL 3 teams automatically!
-    dispatch(addTeamMessage({
+    dispatch(postTeamHubMessage({
       channel: 'GENERAL',
       senderDept: 'INVENTORY',
       senderName: 'Inventory Lead',
@@ -112,32 +121,60 @@ export default function TeamHubPage({ onNavigate }) {
       priority: 'MEDIUM',
       subject: `Stock Arrived (${grnNumber}): +${pr.quantity} x ${pr.sku}`,
       body: `Inventory received +${pr.quantity} units of ${pr.productName} from ${pr.requestNumber} and put them into stock. Sales & Project teams can now reserve/dispatch!`
-    }));
+    })).catch(() => {
+      dispatch(addTeamMessage({
+        channel: 'GENERAL',
+        senderDept: 'INVENTORY',
+        senderName: 'Inventory Lead',
+        sku: pr.sku,
+        linkedRef: grnNumber,
+        priority: 'MEDIUM',
+        subject: `Stock Arrived (${grnNumber}): +${pr.quantity} x ${pr.sku}`,
+        body: `Inventory received +${pr.quantity} units of ${pr.productName} from ${pr.requestNumber} and put them into stock. Sales & Project teams can now reserve/dispatch!`
+      }));
+    });
     showToast(`Received +${pr.quantity} x ${pr.sku} into stock (${grnNumber}) & notified all teams!`);
   };
 
-  const handleQuickBuy = (row) => {
+  const handleQuickBuy = async (row) => {
     const qty = Math.max(1, row.recommendedReorder || row.shortfall);
-    dispatch(addPurchaseRequest({
-      productId: row.productId,
-      sku: row.sku,
-      productName: row.name,
-      quantity: qty,
-      estimatedCost: Number((qty * (row.unitCost || row.unitPrice || 0)).toFixed(2)),
-      source: 'MRP_BUY_PLAN',
-      justification: `3-Team MRP Buy Plan: Sales (${row.salesDemand}) + Projects (${row.projectDemand}) vs Available (${row.available}), Safety (${row.reorderLevel}).`,
-      requestedBy: 'Inventory MRP'
-    }));
-    dispatch(addTeamMessage({
-      channel: 'PROCUREMENT',
-      senderDept: 'INVENTORY',
-      senderName: 'Inventory Lead',
-      sku: row.sku,
-      priority: row.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
-      subject: `MRP Buy Order Raised: ${qty} x ${row.sku}`,
-      body: `Combined Sales (${row.salesDemand}) + Project (${row.projectDemand}) demand triggered a Purchase Request for ${qty} units.`
-    }));
-    showToast(`Raised PR for ${qty} x ${row.sku}.`);
+    try {
+      await dispatch(addPurchaseRequest({
+        productId: row.productId,
+        sku: row.sku,
+        productName: row.name,
+        quantity: qty,
+        estimatedCost: Number((qty * (row.unitCost || row.unitPrice || 0)).toFixed(2)),
+        source: 'MRP_BUY_PLAN',
+        justification: `3-Team MRP Buy Plan: Sales (${row.salesDemand}) + Projects (${row.projectDemand}) vs Available (${row.available}), Safety (${row.reorderLevel}).`,
+        requestedBy: 'Inventory MRP'
+      })).unwrap();
+
+      dispatch(postTeamHubMessage({
+        channel: 'PROCUREMENT',
+        senderDept: 'INVENTORY',
+        senderName: 'Inventory Lead',
+        sku: row.sku,
+        priority: row.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+        subject: `MRP Buy Order Raised: ${qty} x ${row.sku}`,
+        body: `Combined Sales (${row.salesDemand}) + Project (${row.projectDemand}) demand triggered a Purchase Request for ${qty} units.`
+      })).catch(() => {
+        dispatch(addTeamMessage({
+          channel: 'PROCUREMENT',
+          senderDept: 'INVENTORY',
+          senderName: 'Inventory Lead',
+          sku: row.sku,
+          priority: row.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+          subject: `MRP Buy Order Raised: ${qty} x ${row.sku}`,
+          body: `Combined Sales (${row.salesDemand}) + Project (${row.projectDemand}) demand triggered a Purchase Request for ${qty} units.`
+        }));
+      });
+
+      dispatch(fetchHistory());
+      showToast(`Raised PR for ${qty} x ${row.sku}.`);
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to raise PR.', 'error');
+    }
   };
 
   return (

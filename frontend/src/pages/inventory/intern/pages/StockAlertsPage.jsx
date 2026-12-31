@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { adjustStock } from '../redux/slices/productsSlice.js';
-import { addMovement } from '../redux/slices/inventory.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import {
   AlertTriangle,
@@ -22,6 +21,8 @@ export default function StockAlertsPage({ onNavigate }) {
   const [restockModalItem, setRestockModalItem] = useState(null);
   const [restockQty, setRestockQty] = useState(20);
   const [successMsg, setSuccessMsg] = useState('');
+  const [restockError, setRestockError] = useState('');
+  const [restocking, setRestocking] = useState(false);
 
   // Categorize products by alert levels
   const { criticalItems, warningItems, healthyItems } = useMemo(() => {
@@ -47,31 +48,33 @@ export default function StockAlertsPage({ onNavigate }) {
 
   const alertItems = [...criticalItems, ...warningItems];
 
-  const handleQuickRestock = (e) => {
+  const handleQuickRestock = async (e) => {
     e.preventDefault();
     if (!restockModalItem || restockQty <= 0) return;
 
     const qty = Number(restockQty);
-    dispatch(adjustStock({
-      productId: restockModalItem.id,
-      delta: qty
-    }));
+    setRestocking(true);
+    setRestockError('');
+    try {
+      await dispatch(adjustStock({
+        productId: restockModalItem.id,
+        delta: qty,
+        txType: 'IN',
+        referenceType: 'RestockAlert',
+        referenceId: 'RESTOCK-ALERT-FAST',
+        notes: `Urgent threshold replenishment for ${restockModalItem.name}`
+      })).unwrap();
 
-    dispatch(addMovement({
-      id: `IN-${Date.now().toString().slice(-5)}`,
-      productId: restockModalItem.id,
-      type: 'IN',
-      quantity: qty,
-      date: new Date().toISOString().split('T')[0],
-      reference: 'RESTOCK-ALERT-FAST',
-      notes: `Urgent threshold replenishment for ${restockModalItem.name}`
-    }));
+      setSuccessMsg(`Restocked +${qty} units of ${restockModalItem.name}. Health status updated!`);
+      setTimeout(() => setSuccessMsg(''), 4500);
 
-    setSuccessMsg(`Restocked +${qty} units of ${restockModalItem.name}. Health status updated!`);
-    setTimeout(() => setSuccessMsg(''), 4500);
-
-    setRestockModalItem(null);
-    setRestockQty(20);
+      setRestockModalItem(null);
+      setRestockQty(20);
+    } catch (err) {
+      setRestockError(typeof err === 'string' ? err : err?.message || 'Failed to restock item.');
+    } finally {
+      setRestocking(false);
+    }
   };
 
   return (
@@ -234,7 +237,7 @@ export default function StockAlertsPage({ onNavigate }) {
                         )}
                       </td>
                       <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-slate-100">
-                        {item.id}
+                        {item.sku || item.id}
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-800 dark:text-slate-200">
                         {item.name}
@@ -257,6 +260,7 @@ export default function StockAlertsPage({ onNavigate }) {
                           onClick={() => {
                             setRestockModalItem(item);
                             setRestockQty(suggestedOrder);
+                            setRestockError('');
                           }}
                           className="px-2.5 py-1 text-xs font-semibold bg-[#FF6A00] hover:bg-[#ea580c] text-white rounded-md transition-colors cursor-pointer"
                         >
@@ -280,8 +284,14 @@ export default function StockAlertsPage({ onNavigate }) {
               Quick Restock: {restockModalItem.name}
             </h3>
             <p className="text-xs text-slate-400 font-mono mb-4">
-              SKU: {restockModalItem.id} · Current: {restockModalItem.stock} {restockModalItem.unit}
+              SKU: {restockModalItem.sku || restockModalItem.id} · Current: {restockModalItem.stock} {restockModalItem.unit}
             </p>
+
+            {restockError && (
+              <div className="mb-3 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-600 dark:text-red-400">
+                {restockError}
+              </div>
+            )}
 
             <form onSubmit={handleQuickRestock} className="space-y-4">
               <div>
@@ -316,9 +326,10 @@ export default function StockAlertsPage({ onNavigate }) {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer"
+                  disabled={restocking}
+                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg cursor-pointer disabled:opacity-50"
                 >
-                  Confirm Restock
+                  {restocking ? 'Restocking...' : 'Confirm Restock'}
                 </button>
               </div>
             </form>

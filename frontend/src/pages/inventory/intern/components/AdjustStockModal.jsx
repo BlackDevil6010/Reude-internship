@@ -22,11 +22,13 @@ export default function AdjustStockModal({ isOpen, onClose, product }) {
   const [reference, setReference] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen || !product) return null;
 
   const currentStock = Number(product.quantity || product.stock || 0);
   const numQty = Number(quantity) || 0;
+  const displaySku = product.sku || product.id;
 
   // Calculate projected new stock
   let projectedStock = currentStock;
@@ -38,7 +40,7 @@ export default function AdjustStockModal({ isOpen, onClose, product }) {
     projectedStock = Math.max(0, numQty);
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (isNaN(numQty) || numQty < 0) {
       setError('Please enter a valid positive quantity.');
@@ -60,40 +62,54 @@ export default function AdjustStockModal({ isOpen, onClose, product }) {
     if (mode === 'add') {
       delta = numQty;
       actionType = 'STOCK_IN';
-      activityDesc = `Received +${numQty} ${product.unit} of ${product.name} (SKU: ${product.id}). Reason: ${finalReason}. Ref: ${finalRef}`;
+      activityDesc = `Received +${numQty} ${product.unit} of ${product.name} (SKU: ${displaySku}). Reason: ${finalReason}. Ref: ${finalRef}`;
     } else if (mode === 'deduct') {
       delta = -numQty;
       actionType = 'STOCK_OUT';
-      activityDesc = `Issued -${numQty} ${product.unit} of ${product.name} (SKU: ${product.id}). Reason: ${finalReason}. Ref: ${finalRef}`;
+      activityDesc = `Issued -${numQty} ${product.unit} of ${product.name} (SKU: ${displaySku}). Reason: ${finalReason}. Ref: ${finalRef}`;
     } else {
       actionType = 'STOCK_ADJUST';
-      activityDesc = `Set stock of ${product.name} (SKU: ${product.id}) directly from ${currentStock} to ${numQty} ${product.unit}. Reason: ${finalReason}. Ref: ${finalRef}`;
+      activityDesc = `Set stock of ${product.name} (SKU: ${displaySku}) directly from ${currentStock} to ${numQty} ${product.unit}. Reason: ${finalReason}. Ref: ${finalRef}`;
     }
 
-    // 1. Adjust in products store
-    if (mode === 'set') {
-      dispatch(adjustStock({
-        productId: product.id,
-        exactQuantity: numQty
+    setSubmitting(true);
+    setError('');
+    try {
+      if (mode === 'set') {
+        await dispatch(adjustStock({
+          productId: product.id,
+          exactQuantity: numQty,
+          txType: 'ADJUSTMENT',
+          referenceType: 'Manual',
+          referenceId: finalRef,
+          notes: notes ? `${finalReason} | ${notes}` : finalReason,
+        })).unwrap();
+      } else {
+        await dispatch(adjustStock({
+          productId: product.id,
+          delta,
+          txType: mode === 'add' ? 'IN' : 'OUT',
+          referenceType: 'Manual',
+          referenceId: finalRef,
+          notes: notes ? `${finalReason} | ${notes}` : finalReason,
+        })).unwrap();
+      }
+
+      dispatch(addLog({
+        actionType,
+        entityId: displaySku,
+        entityType: 'Product',
+        title: mode === 'add' ? 'Stock Added' : mode === 'deduct' ? 'Stock Deducted' : 'Stock Level Reset',
+        description: activityDesc,
+        actor: 'Administrator'
       }));
-    } else {
-      dispatch(adjustStock({
-        productId: product.id,
-        delta
-      }));
+
+      onClose();
+    } catch (err) {
+      setError(typeof err === 'string' ? err : err?.message || 'Failed to adjust stock.');
+    } finally {
+      setSubmitting(false);
     }
-
-    // 2. Log in Audit History
-    dispatch(addLog({
-      actionType,
-      entityId: product.id,
-      entityType: 'Product',
-      title: mode === 'add' ? 'Stock Added' : mode === 'deduct' ? 'Stock Deducted' : 'Stock Level Reset',
-      description: activityDesc,
-      actor: 'Administrator'
-    }));
-
-    onClose();
   };
 
   return (
@@ -118,7 +134,7 @@ export default function AdjustStockModal({ isOpen, onClose, product }) {
               Adjust Stock Quantity
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate max-w-xs">
-              {product.name} ({product.id})
+              {product.name} ({displaySku})
             </p>
           </div>
         </div>
@@ -286,10 +302,11 @@ export default function AdjustStockModal({ isOpen, onClose, product }) {
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#ea580c] text-white rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
+              disabled={submitting}
+              className="px-5 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#ea580c] text-white rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95 disabled:opacity-50"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>Apply Adjustment</span>
+              <span>{submitting ? 'Applying...' : 'Apply Adjustment'}</span>
             </button>
           </div>
 

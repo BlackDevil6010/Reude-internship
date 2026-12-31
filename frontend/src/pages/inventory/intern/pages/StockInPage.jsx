@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { adjustStock } from '../redux/slices/productsSlice.js';
-import { addMovement } from '../redux/slices/inventory.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import ProductEntryInput from '../components/ProductEntryInput.jsx';
 import {
@@ -13,7 +12,8 @@ import {
   Truck,
   Plus,
   ArrowRight,
-  Boxes
+  Boxes,
+  AlertTriangle
 } from 'lucide-react';
 
 export default function StockInPage({ onNavigate }) {
@@ -34,6 +34,8 @@ export default function StockInPage({ onNavigate }) {
 
   const [errors, setErrors] = useState({});
   const [successMsg, setSuccessMsg] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   // Selected product
   const selectedProduct = useMemo(() => {
@@ -61,46 +63,44 @@ export default function StockInPage({ onNavigate }) {
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
     const qty = Number(formData.quantity);
-    const movementId = `IN-${Date.now().toString().slice(-5)}`;
     const finalProductId = selectedProduct?.id || formData.productId;
+    const notesText = `${formData.vendor ? `Supplier: ${formData.vendor.trim()} | ` : ''}${formData.notes.trim() || 'Inward stock receipt'}`;
 
-    // 1. Dispatch Stock Adjustment
-    dispatch(adjustStock({
-      productId: finalProductId,
-      productName: formData.productName || selectedProduct?.name,
-      delta: qty
-    }));
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      await dispatch(adjustStock({
+        productId: finalProductId,
+        delta: qty,
+        txType: 'IN',
+        referenceType: 'GoodsReceipt',
+        referenceId: formData.reference.trim(),
+        notes: notesText,
+      })).unwrap();
 
-    // 2. Dispatch Movement Audit Log
-    dispatch(addMovement({
-      id: movementId,
-      productId: finalProductId,
-      type: 'IN',
-      quantity: qty,
-      date: formData.date,
-      reference: formData.reference.trim(),
-      notes: `${formData.vendor ? `Supplier: ${formData.vendor.trim()} | ` : ''}${formData.notes.trim() || 'Inward stock receipt'}`
-    }));
+      setSuccessMsg(`Successfully received ${qty} units of ${selectedProduct?.name || formData.productName}. Stock balance updated!`);
+      setTimeout(() => setSuccessMsg(''), 4500);
 
-    setSuccessMsg(`Successfully received ${qty} units of ${selectedProduct?.name || formData.productName}. Stock balance updated!`);
-    setTimeout(() => setSuccessMsg(''), 4500);
-
-    // Reset Form
-    setFormData({
-      productId: '',
-      productName: '',
-      quantity: 10,
-      vendor: '',
-      reference: '',
-      date: new Date().toISOString().split('T')[0],
-      notes: ''
-    });
-    setErrors({});
+      setFormData({
+        productId: '',
+        productName: '',
+        quantity: 10,
+        vendor: '',
+        reference: '',
+        date: new Date().toISOString().split('T')[0],
+        notes: ''
+      });
+      setErrors({});
+    } catch (err) {
+      setSubmitError(typeof err === 'string' ? err : err?.message || 'Failed to record inward receipt.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -135,6 +135,13 @@ export default function StockInPage({ onNavigate }) {
         <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-xs flex items-center gap-2 font-medium">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {submitError && (
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-xs flex items-center gap-2 font-medium">
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+          <span>{submitError}</span>
         </div>
       )}
 
@@ -281,10 +288,11 @@ export default function StockInPage({ onNavigate }) {
             <div className="pt-2">
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                disabled={submitting}
+                className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-lg transition-colors shadow-xs flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-50"
               >
                 <ArrowDownLeft className="w-4 h-4" />
-                <span>Confirm Inward Stock Receipt</span>
+                <span>{submitting ? 'Recording Receipt...' : 'Confirm Inward Stock Receipt'}</span>
               </button>
             </div>
 

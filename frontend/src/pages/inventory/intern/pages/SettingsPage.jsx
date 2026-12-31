@@ -1,14 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import {
-  updateBusinessSettings,
-  updateInvoiceSettings,
-  updateInventorySettings,
+  fetchSettings,
+  updateSettingsOnServer,
   updateProfileSettings,
   resetSettings
 } from '../redux/slices/settingsSlice.js';
-import { clearAllProducts } from '../redux/slices/productsSlice.js';
-import { clearHistory, logActivity } from '../redux/slices/historySlice.js';
+import * as productsActions from '../redux/slices/productsSlice.js';
+import { fetchHistory, clearHistory, logActivity } from '../redux/slices/historySlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import { useTheme } from '../context/ThemeContext.jsx';
 import CurrencySelector from '../components/CurrencySelector.jsx';
@@ -37,7 +36,9 @@ export default function SettingsPage() {
   const dispatch = useDispatch();
   const settings = useSelector(state => state.settings);
   const products = useSelector(state => state.products.items || []);
+  const categories = useSelector(state => state.products.categories || []);
   const invoices = useSelector(state => state.invoices.items || []);
+  const historyLogs = useSelector(state => state.history.logs || []);
   const { currentCode, currencyInfo } = useCurrency();
   const { isDark, toggleTheme } = useTheme();
 
@@ -50,6 +51,17 @@ export default function SettingsPage() {
   const [inventoryForm, setInventoryForm] = useState({ ...settings.inventory });
   const [profileForm, setProfileForm] = useState({ ...settings.profile });
 
+  useEffect(() => {
+    dispatch(fetchSettings());
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (settings.business) setBusinessForm({ ...settings.business });
+    if (settings.invoice) setInvoiceForm({ ...settings.invoice });
+    if (settings.inventory) setInventoryForm({ ...settings.inventory });
+    if (settings.profile) setProfileForm({ ...settings.profile });
+  }, [settings.business, settings.invoice, settings.inventory, settings.profile]);
+
   // Reset modal state
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
   const [resetConfirmInput, setResetConfirmInput] = useState('');
@@ -59,46 +71,37 @@ export default function SettingsPage() {
     setTimeout(() => setSuccessMessage(''), 3500);
   };
 
-  const handleSaveBusiness = (e) => {
+  const handleSaveBusiness = async (e) => {
     e.preventDefault();
-    dispatch(updateBusinessSettings(businessForm));
-    dispatch(logActivity({
-      type: 'SETTINGS_UPDATED',
-      action: 'Updated business info',
-      description: `Business details updated for ${businessForm.companyName}.`,
-      entityType: 'Settings',
-      entityId: 'Business',
-      badgeColor: 'blue'
-    }));
-    showToast('Business details updated successfully.');
+    try {
+      await dispatch(updateSettingsOnServer({ business: businessForm })).unwrap();
+      dispatch(fetchHistory());
+      showToast('Business details updated successfully.');
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to save business details.');
+    }
   };
 
-  const handleSaveInvoice = (e) => {
+  const handleSaveInvoice = async (e) => {
     e.preventDefault();
-    dispatch(updateInvoiceSettings(invoiceForm));
-    dispatch(logActivity({
-      type: 'SETTINGS_UPDATED',
-      action: 'Updated invoice configuration',
-      description: `Invoice settings updated: prefix "${invoiceForm.prefix}", default tax ${invoiceForm.defaultTaxRate}%.`,
-      entityType: 'Settings',
-      entityId: 'Invoice',
-      badgeColor: 'blue'
-    }));
-    showToast('Invoice preferences saved successfully.');
+    try {
+      await dispatch(updateSettingsOnServer({ invoice: invoiceForm })).unwrap();
+      dispatch(fetchHistory());
+      showToast('Invoice preferences saved successfully.');
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to save invoice settings.');
+    }
   };
 
-  const handleSaveInventory = (e) => {
+  const handleSaveInventory = async (e) => {
     e.preventDefault();
-    dispatch(updateInventorySettings(inventoryForm));
-    dispatch(logActivity({
-      type: 'SETTINGS_UPDATED',
-      action: 'Updated inventory defaults',
-      description: `Default safety reorder threshold set to ${inventoryForm.defaultReorderLevel}.`,
-      entityType: 'Settings',
-      entityId: 'Inventory',
-      badgeColor: 'blue'
-    }));
-    showToast('Inventory defaults saved successfully.');
+    try {
+      await dispatch(updateSettingsOnServer({ inventory: inventoryForm })).unwrap();
+      dispatch(fetchHistory());
+      showToast('Inventory defaults saved successfully.');
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to save inventory defaults.');
+    }
   };
 
   const handleSaveProfile = (e) => {
@@ -115,16 +118,16 @@ export default function SettingsPage() {
     showToast('User profile updated successfully.');
   };
 
-  // Full Database Backup JSON Export
+  // Full Database Backup JSON Export (from live Redux/Supabase state)
   const handleExportBackup = () => {
     const backupData = {
       timestamp: new Date().toISOString(),
       version: '2.0',
       settings,
-      products: localStorage.getItem('reude_erp_products') ? JSON.parse(localStorage.getItem('reude_erp_products')) : [],
-      categories: localStorage.getItem('reude_erp_categories') ? JSON.parse(localStorage.getItem('reude_erp_categories')) : [],
-      invoices: localStorage.getItem('reude_erp_invoices') ? JSON.parse(localStorage.getItem('reude_erp_invoices')) : [],
-      history: localStorage.getItem('reude_erp_history') ? JSON.parse(localStorage.getItem('reude_erp_history')) : []
+      products,
+      categories,
+      invoices,
+      history: historyLogs
     };
 
     const json = JSON.stringify(backupData, null, 2);
@@ -146,29 +149,19 @@ export default function SettingsPage() {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = (event) => {
+    reader.onload = async (event) => {
       try {
         const data = JSON.parse(event.target.result);
-        if (data.products && Array.isArray(data.products)) {
-          localStorage.setItem('reude_erp_products', JSON.stringify(data.products));
-        }
-        if (data.categories && Array.isArray(data.categories)) {
-          localStorage.setItem('reude_erp_categories', JSON.stringify(data.categories));
-        }
-        if (data.invoices && Array.isArray(data.invoices)) {
-          localStorage.setItem('reude_erp_invoices', JSON.stringify(data.invoices));
-        }
-        if (data.history && Array.isArray(data.history)) {
-          localStorage.setItem('reude_erp_history', JSON.stringify(data.history));
-        }
         if (data.settings) {
-          localStorage.setItem('reude_erp_settings', JSON.stringify(data.settings));
+          await dispatch(updateSettingsOnServer({
+            business: data.settings.business,
+            invoice: data.settings.invoice,
+            inventory: data.settings.inventory
+          })).unwrap();
         }
-
-        alert('Backup restored successfully! The page will now reload.');
-        window.location.reload();
+        showToast('Settings restored from JSON backup.');
       } catch (err) {
-        alert('Invalid JSON file format.');
+        alert('Invalid JSON file format or restore failed.');
       }
     };
     reader.readAsText(file);
@@ -181,18 +174,14 @@ export default function SettingsPage() {
       return;
     }
 
-    localStorage.removeItem('reude_erp_products');
-    localStorage.removeItem('reude_erp_invoices');
-    localStorage.removeItem('reude_erp_history');
-    localStorage.removeItem('reude_erp_settings');
-
-    dispatch(clearAllProducts());
+    if (typeof productsActions.clearAllProducts === 'function') {
+      dispatch(productsActions.clearAllProducts());
+    }
     dispatch(clearHistory());
     dispatch(resetSettings());
 
     setIsResetModalOpen(false);
-    showToast('Application reset to clean factory state.');
-    setTimeout(() => window.location.reload(), 800);
+    showToast('Application local view reset.');
   };
 
   return (

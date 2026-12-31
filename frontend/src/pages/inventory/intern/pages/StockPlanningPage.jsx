@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { logActivity } from '../redux/slices/historySlice.js';
+import { fetchHistory } from '../redux/slices/historySlice.js';
 import {
   captureDailySnapshot,
   addPurchaseRequest,
   addTeamMessage,
+  postTeamHubMessage,
   syncPlanningFromServer
 } from '../redux/slices/planningSlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
@@ -163,27 +164,28 @@ export default function StockPlanningPage({ onNavigate }) {
     });
   }, [demandReport.rows, searchQuery, urgencyFilter]);
 
-  const handleCaptureSnapshot = () => {
+  useEffect(() => {
+    dispatch(syncPlanningFromServer());
+  }, [dispatch]);
+
+  const handleCaptureSnapshot = async () => {
     const todayKey = toDateKey();
-    dispatch(captureDailySnapshot({
-      date: todayKey,
-      totalOnHand,
-      totalReserved,
-      totalAvailable,
-      stockIn: todayEntry.stockIn,
-      stockOut: todayEntry.stockOut,
-      notes: `Daily snapshot: ${products.length} SKUs tracked`,
-      capturedBy: settings?.profile?.userName || 'Inventory Lead'
-    }));
-    dispatch(logActivity({
-      type: 'SNAPSHOT',
-      action: 'Daily Stock Snapshot Captured',
-      description: `On hand: ${totalOnHand}, Reserved: ${totalReserved}, Available: ${totalAvailable}`,
-      entityType: 'Planning',
-      entityId: todayKey,
-      badgeColor: 'blue'
-    }));
-    showToast(`Captured daily snapshot for ${todayKey}.`);
+    try {
+      await dispatch(captureDailySnapshot({
+        date: todayKey,
+        totalOnHand,
+        totalReserved,
+        totalAvailable,
+        stockIn: todayEntry.stockIn,
+        stockOut: todayEntry.stockOut,
+        notes: `Daily snapshot: ${products.length} SKUs tracked`,
+        capturedBy: settings?.profile?.userName || 'Inventory Lead'
+      })).unwrap();
+      dispatch(fetchHistory());
+      showToast(`Captured daily snapshot for ${todayKey}.`);
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to capture snapshot.', 'error');
+    }
   };
 
   const handleSyncBackend = async () => {
@@ -191,7 +193,7 @@ export default function StockPlanningPage({ onNavigate }) {
     if (syncPlanningFromServer.fulfilled.match(result)) {
       showToast('Synced planning data from server.');
     } else {
-      showToast('Server API offline — using local workspace data.', 'warning');
+      showToast('Server API offline — failed to sync planning data.', 'warning');
     }
   };
 
@@ -205,39 +207,48 @@ export default function StockPlanningPage({ onNavigate }) {
     });
   };
 
-  const handleSubmitPR = (e) => {
+  const handleSubmitPR = async (e) => {
     e.preventDefault();
     if (!prModalItem) return;
     const qty = Math.max(1, Number(prForm.quantity) || 1);
-    dispatch(addPurchaseRequest({
-      productId: prModalItem.productId,
-      sku: prModalItem.sku,
-      productName: prModalItem.name,
-      quantity: qty,
-      estimatedCost: Math.max(0, Number(prForm.estimatedCost) || 0),
-      source: 'DEMAND_REPORT',
-      justification: prForm.justification,
-      requestedBy: settings?.profile?.userName || 'Inventory Team'
-    }));
-    dispatch(addTeamMessage({
-      channel: 'PROCUREMENT',
-      senderDept: 'INVENTORY',
-      senderName: settings?.profile?.userName || 'Inventory Lead',
-      sku: prModalItem.sku,
-      priority: prModalItem.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
-      subject: `Buy Request Raised: ${qty} x ${prModalItem.sku}`,
-      body: prForm.justification
-    }));
-    dispatch(logActivity({
-      type: 'PR_SUBMITTED',
-      action: 'Purchase Request Sent to Buy Pipeline',
-      description: `PR for ${qty} ${prModalItem.unit} of ${prModalItem.sku} (Est. ${format(prForm.estimatedCost)})`,
-      entityType: 'PurchaseRequest',
-      entityId: prModalItem.sku,
-      badgeColor: 'amber'
-    }));
-    setPrModalItem(null);
-    showToast(`PR created for ${prModalItem.sku} — track & receive GRN in 3-Team Hub.`);
+    try {
+      await dispatch(addPurchaseRequest({
+        productId: prModalItem.productId,
+        sku: prModalItem.sku,
+        productName: prModalItem.name,
+        quantity: qty,
+        estimatedCost: Math.max(0, Number(prForm.estimatedCost) || 0),
+        source: 'DEMAND_REPORT',
+        justification: prForm.justification,
+        requestedBy: settings?.profile?.userName || 'Inventory Team'
+      })).unwrap();
+
+      dispatch(postTeamHubMessage({
+        channel: 'PROCUREMENT',
+        senderDept: 'INVENTORY',
+        senderName: settings?.profile?.userName || 'Inventory Lead',
+        sku: prModalItem.sku,
+        priority: prModalItem.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+        subject: `Buy Request Raised: ${qty} x ${prModalItem.sku}`,
+        body: prForm.justification
+      })).catch(() => {
+        dispatch(addTeamMessage({
+          channel: 'PROCUREMENT',
+          senderDept: 'INVENTORY',
+          senderName: settings?.profile?.userName || 'Inventory Lead',
+          sku: prModalItem.sku,
+          priority: prModalItem.urgency === 'CRITICAL' ? 'CRITICAL' : 'HIGH',
+          subject: `Buy Request Raised: ${qty} x ${prModalItem.sku}`,
+          body: prForm.justification
+        }));
+      });
+
+      dispatch(fetchHistory());
+      setPrModalItem(null);
+      showToast(`PR created for ${prModalItem.sku} — track & receive GRN in 3-Team Hub.`);
+    } catch (err) {
+      showToast(typeof err === 'string' ? err : err?.message || 'Failed to create purchase request.', 'error');
+    }
   };
 
   const handleExportCurrentTab = () => {

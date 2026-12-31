@@ -1,8 +1,18 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Provider } from 'react-redux';
+import { Provider, useDispatch } from 'react-redux';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { store } from './redux/store.js';
 import { ThemeProvider } from './context/ThemeContext.jsx';
+import {
+  fetchProducts,
+  fetchCategories,
+  fetchDashboardSummary,
+} from './redux/slices/productsSlice.js';
+import { fetchMovements } from './redux/slices/inventory.js';
+import { fetchInvoices } from './redux/slices/invoicesSlice.js';
+import { fetchHistory } from './redux/slices/historySlice.js';
+import { fetchSettings } from './redux/slices/settingsSlice.js';
+import { syncPlanningFromServer } from './redux/slices/planningSlice.js';
 
 // Core UI Layout Components
 import Sidebar from './components/Sidebar.jsx';
@@ -50,6 +60,7 @@ function mapLegacySection(sectionId) {
 }
 
 function InventoryInternContent() {
+  const dispatch = useDispatch();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -62,6 +73,17 @@ function InventoryInternContent() {
 
   const [isQuickAddProductOpen, setIsQuickAddProductOpen] = useState(false);
   const [isQuickCreateInvoiceOpen, setIsQuickCreateInvoiceOpen] = useState(false);
+
+  useEffect(() => {
+    dispatch(fetchProducts());
+    dispatch(fetchCategories());
+    dispatch(fetchDashboardSummary());
+    dispatch(fetchMovements());
+    dispatch(fetchInvoices());
+    dispatch(fetchHistory());
+    dispatch(fetchSettings());
+    dispatch(syncPlanningFromServer());
+  }, [dispatch]);
 
   const handleNavigate = useCallback((sectionId) => {
     const target = mapLegacySection(sectionId);

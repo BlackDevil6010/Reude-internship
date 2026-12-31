@@ -39,6 +39,7 @@ export default function CategoriesPage({ onNavigate }) {
   const [categoryName, setCategoryName] = useState('');
   const [categoryDescription, setCategoryDescription] = useState('');
   const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   // Calculate statistics per category
   const categoryStats = useMemo(() => {
@@ -103,7 +104,7 @@ export default function CategoriesPage({ onNavigate }) {
     setFormError('');
   };
 
-  const handleSaveAdd = (e) => {
+  const handleSaveAdd = async (e) => {
     e.preventDefault();
     const trimmed = categoryName.trim();
     if (!trimmed) {
@@ -115,24 +116,32 @@ export default function CategoriesPage({ onNavigate }) {
       return;
     }
 
-    dispatch(addCategory({
-      name: trimmed,
-      description: categoryDescription.trim()
-    }));
+    setSubmitting(true);
+    setFormError('');
+    try {
+      await dispatch(addCategory({
+        name: trimmed,
+        description: categoryDescription.trim()
+      })).unwrap();
 
-    dispatch(logActivity({
-      type: 'CATEGORY_ADDED',
-      action: 'Created category',
-      description: `Added new category "${trimmed}" to system taxonomy.`,
-      entityType: 'Category',
-      entityId: trimmed,
-      badgeColor: 'blue'
-    }));
+      dispatch(logActivity({
+        type: 'CATEGORY_ADDED',
+        action: 'Created category',
+        description: `Added new category "${trimmed}" to system taxonomy.`,
+        entityType: 'Category',
+        entityId: trimmed,
+        badgeColor: 'blue'
+      }));
 
-    setIsAddModalOpen(false);
+      setIsAddModalOpen(false);
+    } catch (err) {
+      setFormError(typeof err === 'string' ? err : err?.message || 'Failed to create category.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleSaveEdit = (e) => {
+  const handleSaveEdit = async (e) => {
     e.preventDefault();
     if (!editingCategory) return;
     const trimmed = categoryName.trim();
@@ -149,40 +158,55 @@ export default function CategoriesPage({ onNavigate }) {
     }
 
     const oldName = editingCategory.name;
-    dispatch(updateCategory({
-      id: editingCategory.id,
-      name: trimmed,
-      description: categoryDescription.trim()
-    }));
+    setSubmitting(true);
+    setFormError('');
+    try {
+      await dispatch(updateCategory({
+        id: editingCategory.id,
+        name: trimmed,
+        description: categoryDescription.trim()
+      })).unwrap();
 
-    dispatch(logActivity({
-      type: 'CATEGORY_UPDATED',
-      action: 'Updated category',
-      description: `Updated category "${oldName}" ${oldName !== trimmed ? `to "${trimmed}"` : ''}`,
-      entityType: 'Category',
-      entityId: editingCategory.id,
-      badgeColor: 'blue'
-    }));
+      dispatch(logActivity({
+        type: 'CATEGORY_UPDATED',
+        action: 'Updated category',
+        description: `Updated category "${oldName}" ${oldName !== trimmed ? `to "${trimmed}"` : ''}`,
+        entityType: 'Category',
+        entityId: editingCategory.id,
+        badgeColor: 'blue'
+      }));
 
-    setEditingCategory(null);
+      setEditingCategory(null);
+    } catch (err) {
+      setFormError(typeof err === 'string' ? err : err?.message || 'Failed to update category.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!deletingCategory) return;
     const catName = deletingCategory.name;
+    setSubmitting(true);
+    setFormError('');
+    try {
+      await dispatch(deleteCategory(deletingCategory.id)).unwrap();
 
-    dispatch(deleteCategory(deletingCategory.id));
+      dispatch(logActivity({
+        type: 'CATEGORY_DELETED',
+        action: 'Deleted category',
+        description: `Deleted category "${catName}". Associated items were safely reassigned to "General".`,
+        entityType: 'Category',
+        entityId: deletingCategory.id,
+        badgeColor: 'red'
+      }));
 
-    dispatch(logActivity({
-      type: 'CATEGORY_DELETED',
-      action: 'Deleted category',
-      description: `Deleted category "${catName}". Associated items were safely reassigned to "General".`,
-      entityType: 'Category',
-      entityId: deletingCategory.id,
-      badgeColor: 'red'
-    }));
-
-    setDeletingCategory(null);
+      setDeletingCategory(null);
+    } catch (err) {
+      setFormError(typeof err === 'string' ? err : err?.message || 'Failed to delete category.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleViewInventory = (catName) => {
@@ -440,9 +464,10 @@ export default function CategoriesPage({ onNavigate }) {
                 </button>
                 <button
                   type="submit"
-                  className="px-4 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#e55f00] text-white rounded-lg shadow-sm cursor-pointer"
+                  disabled={submitting}
+                  className="px-4 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#e55f00] text-white rounded-lg shadow-sm cursor-pointer disabled:opacity-50"
                 >
-                  Create Category
+                  {submitting ? 'Creating...' : 'Create Category'}
                 </button>
               </div>
             </form>

@@ -43,6 +43,8 @@ export default function InventoryItemsPage({ onNavigate }) {
   const [viewingProduct, setViewingProduct] = useState(null);
   const [adjustingProduct, setAdjustingProduct] = useState(null);
   const [deletingProduct, setDeletingProduct] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Variant Map: count how many SKUs share each product name
   const nameCountMap = useMemo(() => {
@@ -70,7 +72,8 @@ export default function InventoryItemsPage({ onNavigate }) {
       const query = searchQuery.toLowerCase();
       const matchSearch =
         (p.name && p.name.toLowerCase().includes(query)) ||
-        (p.id && p.id.toLowerCase().includes(query)) ||
+        (p.sku && p.sku.toLowerCase().includes(query)) ||
+        (p.id && String(p.id).toLowerCase().includes(query)) ||
         (p.category && p.category.toLowerCase().includes(query)) ||
         (p.location && p.location.toLowerCase().includes(query)) ||
         (p.supplier && p.supplier.toLowerCase().includes(query));
@@ -122,24 +125,31 @@ export default function InventoryItemsPage({ onNavigate }) {
     dispatch(setSelectedCategory(cat));
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!deletingProduct) return;
     const prod = deletingProduct;
-    dispatch(deleteProduct(prod.id));
+    setIsDeleting(true);
+    setDeleteError('');
+    try {
+      await dispatch(deleteProduct(prod.id)).unwrap();
+      dispatch(logActivity({
+        type: 'PRODUCT_DELETED',
+        action: 'Deleted product',
+        description: `Removed "${prod.name}" (SKU: ${prod.sku || prod.id}) from inventory.`,
+        entityType: 'Product',
+        entityId: prod.sku || prod.id,
+        badgeColor: 'red'
+      }));
 
-    dispatch(logActivity({
-      type: 'PRODUCT_DELETED',
-      action: 'Deleted product',
-      description: `Removed "${prod.name}" (SKU: ${prod.id}) from inventory.`,
-      entityType: 'Product',
-      entityId: prod.id,
-      badgeColor: 'red'
-    }));
-
-    if (viewingProduct?.id === prod.id) {
-      setViewingProduct(null);
+      if (viewingProduct?.id === prod.id) {
+        setViewingProduct(null);
+      }
+      setDeletingProduct(null);
+    } catch (err) {
+      setDeleteError(typeof err === 'string' ? err : err?.message || 'Failed to delete product.');
+    } finally {
+      setIsDeleting(false);
     }
-    setDeletingProduct(null);
   };
 
   const handleExportCSV = () => {
@@ -148,7 +158,7 @@ export default function InventoryItemsPage({ onNavigate }) {
     const rows = filteredProducts.map(p => {
       const qty = Number(p.stock !== undefined ? p.stock : (p.quantity || 0));
       return [
-        `"${p.id}"`,
+        `"${p.sku || p.id}"`,
         `"${(p.name || '').replace(/"/g, '""')}"`,
         `"${p.category || 'General'}"`,
         qty,
@@ -352,7 +362,7 @@ export default function InventoryItemsPage({ onNavigate }) {
                       {/* SKU / Product ID */}
                       <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-slate-100">
                         <span className="text-[#FF6A00] group-hover:underline">
-                          {prod.id}
+                          {prod.sku || prod.id}
                         </span>
                       </td>
 
@@ -516,24 +526,31 @@ export default function InventoryItemsPage({ onNavigate }) {
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Are you sure you want to remove <strong className="text-slate-900 dark:text-white">"{deletingProduct.name}"</strong> (SKU: <span className="font-mono text-[#FF6A00]">{deletingProduct.id}</span>) from the inventory catalogue?
+              Are you sure you want to remove <strong className="text-slate-900 dark:text-white">"{deletingProduct.name}"</strong> (SKU: <span className="font-mono text-[#FF6A00]">{deletingProduct.sku || deletingProduct.id}</span>) from the inventory catalogue?
               This action cannot be undone.
             </p>
+
+            {deleteError && (
+              <div className="mt-3 p-2.5 rounded-lg bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-xs text-red-600 dark:text-red-400">
+                {deleteError}
+              </div>
+            )}
 
             <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setDeletingProduct(null)}
+                onClick={() => { setDeletingProduct(null); setDeleteError(''); }}
                 className="px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
+                disabled={isDeleting}
                 onClick={handleConfirmDelete}
-                className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-sm cursor-pointer"
+                className="px-4 py-2 text-xs font-semibold bg-red-600 hover:bg-red-700 text-white rounded-lg shadow-sm cursor-pointer disabled:opacity-50"
               >
-                Delete Product
+                {isDeleting ? 'Deleting...' : 'Delete Product'}
               </button>
             </div>
           </div>

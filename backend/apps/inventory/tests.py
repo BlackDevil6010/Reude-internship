@@ -391,3 +391,234 @@ class InventoryPlanningTests(TestCase):
         self.assertEqual(fail_res.status_code, status.HTTP_400_BAD_REQUEST)
         over_req.refresh_from_db()
         self.assertEqual(over_req.status, ProjectMaterialRequest.Status.PENDING)
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class InventoryPortalExtensionsTests(TestCase):
+    def setUp(self):
+        call_command("seed_departments", stdout=StringIO())
+        self.inventory_dept = Department.objects.get(code=Department.Code.INVENTORY)
+        self.sales_dept = Department.objects.get(code=Department.Code.SALES_MARKETING)
+        self.emp_role = Role.objects.get(code=Role.DEPT_EMPLOYEE_CODE)
+
+        self.inv_user = User.objects.create_user(
+            email="inv.ext@reudetech.com", password="Password123!"
+        )
+        inv_profile = EmployeeProfile.objects.create(
+            user=self.inv_user, employee_code="EMP-INV-EXT"
+        )
+        DepartmentMembership.objects.create(
+            employee=inv_profile,
+            department=self.inventory_dept,
+            role=self.emp_role,
+            is_primary=True,
+        )
+
+        self.sales_user = User.objects.create_user(
+            email="sales.ext@reudetech.com", password="Password123!"
+        )
+        sales_profile = EmployeeProfile.objects.create(
+            user=self.sales_user, employee_code="EMP-SLS-EXT"
+        )
+        DepartmentMembership.objects.create(
+            employee=sales_profile,
+            department=self.sales_dept,
+            role=self.emp_role,
+            is_primary=True,
+        )
+
+        self.category = ProductCategory.objects.create(name="Avionics")
+        self.product = Product.objects.create(
+            sku="AVN-100",
+            name="Flight Controller",
+            category=self.category,
+            purchase_price=Decimal("100.00"),
+            selling_price=Decimal("200.00"),
+            quantity_on_hand=Decimal("20.00"),
+            reserved_quantity=Decimal("2.00"),
+            reorder_level=Decimal("5.00"),
+            supplier="AeroSupply Co",
+            location="Rack A-01",
+        )
+
+    def _client(self, user):
+        c = APIClient()
+        c.force_authenticate(user=user)
+        return c
+
+    def test_product_supplier_and_location(self):
+        client = self._client(self.inv_user)
+        res = client.post(
+            "/api/inventory/products/",
+            {
+                "sku": "AVN-101",
+                "name": "IMU Sensor",
+                "category": str(self.category.id),
+                "purchase_price": "50.00",
+                "selling_price": "90.00",
+                "quantity_on_hand": "10.00",
+                "reorder_level": "2.00",
+                "supplier": "Bosch Sensortec",
+                "location": "Bin B-12",
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["supplier"], "Bosch Sensortec")
+        self.assertEqual(res.data["location"], "Bin B-12")
+
+    def test_inventory_invoice_lifecycle_deducts_and_reverses_stock(self):
+        client = self._client(self.inv_user)
+
+        # Insufficient available stock (available = 18, request 19) -> 400 + rollback
+        bad_res = client.post(
+            "/api/inventory/invoices/",
+            {
+                "customer_name": "Test Client",
+                "items": [
+                    {
+                        "product": str(self.product.id),
+                        "quantity": "19.00",
+                        "unit_price": "200.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(bad_res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("20.00"))
+
+        # Valid invoice creation deducts stock atomically
+        res = client.post(
+            "/api/inventory/invoices/",
+            {
+                "customer_name": "Orbital Systems",
+                "customer_email": "ops@orbital.test",
+                "tax_rate": "18.00",
+                "discount_amount": "100.00",
+                "status": "Paid",
+                "items": [
+                    {
+                        "product": str(self.product.id),
+                        "quantity": "5.00",
+                        "unit_price": "200.00",
+                    }
+                ],
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(res.data["invoice_number"], "INV-1001")
+        self.assertEqual(res.data["status"], "PAID")
+        self.assertEqual(Decimal(res.data["subtotal"]), Decimal("1000.00"))
+        self.assertEqual(Decimal(res.data["tax_amount"]), Decimal("180.00"))
+        self.assertEqual(Decimal(res.data["total_amount"]), Decimal("1080.00"))
+        self.assertTrue(res.data["stock_deducted"])
+
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("15.00"))
+        self.assertTrue(
+            StockTransaction.objects.filter(
+                product=self.product,
+                tx_type=StockTransaction.TxType.OUT,
+                reference_type="InventoryInvoice",
+                reference_id=res.data["id"],
+            ).exists()
+        )
+
+        # Cancel invoice -> reverses stock (IN)
+        cancel_res = client.patch(
+            f"/api/inventory/invoices/{res.data['id']}/",
+            {"status": "Cancelled"},
+            format="json",
+        )
+        self.assertEqual(cancel_res.status_code, status.HTTP_200_OK)
+        self.assertFalse(cancel_res.data["stock_deducted"])
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("20.00"))
+
+        # Re-activate and delete -> reverses stock on delete
+        client.patch(
+            f"/api/inventory/invoices/{res.data['id']}/",
+            {"status": "Pending"},
+            format="json",
+        )
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("15.00"))
+
+        del_res = client.delete(f"/api/inventory/invoices/{res.data['id']}/")
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+        self.product.refresh_from_db()
+        self.assertEqual(self.product.quantity_on_hand, Decimal("20.00"))
+
+    def test_inventory_history_endpoint(self):
+        StockTransaction.objects.create(
+            product=self.product,
+            tx_type=StockTransaction.TxType.IN,
+            quantity=Decimal("4.00"),
+            notes="Initial restock",
+            performed_by=self.inv_user,
+        )
+        self.assertEqual(
+            self._client(self.sales_user).get("/api/inventory/history/").status_code,
+            status.HTTP_403_FORBIDDEN,
+        )
+        res = self._client(self.inv_user).get("/api/inventory/history/")
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertGreaterEqual(len(res.data["results"]), 1)
+        self.assertEqual(res.data["results"][0]["type"], "STOCK_IN")
+
+    def test_sales_forecasts_crud(self):
+        client = self._client(self.inv_user)
+        create_res = client.post(
+            "/api/inventory/planning/forecasts/",
+            {
+                "product": str(self.product.id),
+                "customer_segment": "Defence Tender",
+                "expected_qty": "12.00",
+                "expected_date": timezone.localdate().isoformat(),
+                "confidence": "HIGH",
+            },
+            format="json",
+        )
+        self.assertEqual(create_res.status_code, status.HTTP_201_CREATED)
+        fc_id = create_res.data["id"]
+
+        list_res = client.get("/api/inventory/planning/forecasts/")
+        self.assertEqual(list_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(list_res.data["results"]), 1)
+
+        patch_res = client.patch(
+            f"/api/inventory/planning/forecasts/{fc_id}/",
+            {"status": "CONVERTED"},
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data["status"], "CONVERTED")
+
+        del_res = client.delete(f"/api/inventory/planning/forecasts/{fc_id}/")
+        self.assertEqual(del_res.status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_inventory_settings_singleton(self):
+        client = self._client(self.inv_user)
+        get_res = client.get("/api/inventory/settings/")
+        self.assertEqual(get_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(get_res.data["invoice_prefix"], "INV-")
+
+        patch_res = client.patch(
+            "/api/inventory/settings/",
+            {
+                "company_name": "REUDE Aerospace",
+                "invoice_prefix": "RA-",
+                "next_invoice_number": 2050,
+                "default_tax_rate": "12.00",
+                "default_reorder_level": "10.00",
+            },
+            format="json",
+        )
+        self.assertEqual(patch_res.status_code, status.HTTP_200_OK)
+        self.assertEqual(patch_res.data["company_name"], "REUDE Aerospace")
+        self.assertEqual(patch_res.data["invoice_prefix"], "RA-")
+        self.assertEqual(patch_res.data["next_invoice_number"], 2050)
+

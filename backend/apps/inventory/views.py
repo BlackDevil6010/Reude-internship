@@ -2,6 +2,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, transaction
 from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -12,16 +13,29 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.permissions import IsDepartmentMember
+from apps.audit_logs.models import AuditLog
 from apps.departments.csv_import import parse_decimal, process_csv_import
 from apps.procurement.models import PurchaseRequest
 from apps.projects.models import ProjectMaterialRequest
 from apps.sales.models import SalesOrder, SalesOrderItem
 
-from .models import DailyStockSnapshot, Product, ProductCategory, StockTransaction
+from .models import (
+    DailyStockSnapshot,
+    InventoryInvoice,
+    InventoryInvoiceItem,
+    InventorySettings,
+    Product,
+    ProductCategory,
+    SalesForecast,
+    StockTransaction,
+)
 from .serializers import (
     DailyStockSnapshotSerializer,
+    InventoryInvoiceSerializer,
+    InventorySettingsSerializer,
     ProductCategorySerializer,
     ProductSerializer,
+    SalesForecastSerializer,
     StockTransactionSerializer,
 )
 from .services import (
@@ -717,3 +731,405 @@ class InventoryProjectRequestActionView(APIView):
             _serialize_project_request(material_req),
             status=status.HTTP_200_OK,
         )
+
+
+class InventoryInvoiceViewSet(viewsets.ModelViewSet):
+    """
+    Dispatch / sales invoices for Inventory: atomically deducts stock (OUT) on creation
+    and reverses (IN) on cancellation or deletion.
+    """
+
+    queryset = (
+        InventoryInvoice.objects.prefetch_related("items", "items__product")
+        .select_related("created_by")
+        .all()
+    )
+    serializer_class = InventoryInvoiceSerializer
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        inv_status = params.get("status")
+        if inv_status:
+            qs = qs.filter(status__iexact=inv_status)
+        search = params.get("search")
+        if search:
+            qs = qs.filter(
+                Q(invoice_number__icontains=search)
+                | Q(customer_name__icontains=search)
+                | Q(customer_email__icontains=search)
+            )
+        return qs
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        items_data = data.pop("items")
+
+        try:
+            with transaction.atomic():
+                settings_obj = InventorySettings.get_solo()
+                raw_number = (data.get("invoice_number") or "").strip()
+                expected_auto = f"{settings_obj.invoice_prefix}{settings_obj.next_invoice_number}"
+                if not raw_number:
+                    invoice_number = expected_auto
+                    settings_obj.next_invoice_number += 1
+                    settings_obj.save(update_fields=["next_invoice_number", "updated_at"])
+                else:
+                    invoice_number = raw_number
+                    if raw_number == expected_auto:
+                        settings_obj.next_invoice_number += 1
+                        settings_obj.save(update_fields=["next_invoice_number", "updated_at"])
+
+                subtotal = sum(
+                    (item["quantity"] * item["unit_price"] for item in items_data),
+                    Decimal("0.00"),
+                )
+                tax_rate = data.get("tax_rate", Decimal("0.00"))
+                tax_amount = (subtotal * tax_rate) / Decimal("100.00")
+                discount_amount = min(
+                    subtotal, max(Decimal("0.00"), data.get("discount_amount", Decimal("0.00")))
+                )
+                total_amount = max(Decimal("0.00"), subtotal + tax_amount - discount_amount)
+
+                inv_status = data.get("status", InventoryInvoice.Status.PENDING)
+
+                invoice = InventoryInvoice.objects.create(
+                    invoice_number=invoice_number,
+                    invoice_date=data.get("invoice_date") or timezone.localdate(),
+                    customer_name=data["customer_name"],
+                    customer_email=data.get("customer_email", ""),
+                    customer_phone=data.get("customer_phone", ""),
+                    customer_address=data.get("customer_address", ""),
+                    subtotal=subtotal,
+                    tax_rate=tax_rate,
+                    tax_amount=tax_amount,
+                    discount_amount=discount_amount,
+                    total_amount=total_amount,
+                    currency=data.get("currency", "INR"),
+                    status=inv_status,
+                    payment_method=data.get("payment_method", ""),
+                    notes=data.get("notes", ""),
+                    stock_deducted=False,
+                    created_by=request.user,
+                )
+
+                created_items = []
+                for item in items_data:
+                    prod = item["product"]
+                    inv_item = InventoryInvoiceItem.objects.create(
+                        invoice=invoice,
+                        product=prod,
+                        product_sku=prod.sku,
+                        product_name=prod.name,
+                        unit=item.get("unit") or prod.uom or "pcs",
+                        quantity=item["quantity"],
+                        unit_price=item["unit_price"],
+                        line_total=item["quantity"] * item["unit_price"],
+                    )
+                    created_items.append(inv_item)
+
+                if inv_status != InventoryInvoice.Status.CANCELLED:
+                    for inv_item in created_items:
+                        record_stock_movement(
+                            product=inv_item.product,
+                            tx_type=StockTransaction.TxType.OUT,
+                            quantity=inv_item.quantity,
+                            reference_type="InventoryInvoice",
+                            reference_id=str(invoice.id),
+                            notes=f"Invoice {invoice.invoice_number} - {invoice.customer_name}",
+                            performed_by=request.user,
+                        )
+                    invoice.stock_deducted = True
+                    invoice.save(update_fields=["stock_deducted", "updated_at"])
+
+        except (InsufficientStockError, DjangoValidationError) as exc:
+            msg = getattr(exc, "message", str(exc))
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        except IntegrityError:
+            return Response(
+                {"detail": "An invoice with this invoice_number already exists."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        out_serializer = self.get_serializer(invoice)
+        return Response(out_serializer.data, status=status.HTTP_201_CREATED)
+
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        old_status = instance.status
+
+        allowed_fields = {
+            "invoice_date",
+            "customer_name",
+            "customer_email",
+            "customer_phone",
+            "customer_address",
+            "status",
+            "payment_method",
+            "notes",
+        }
+        payload = {k: v for k, v in request.data.items() if k in allowed_fields}
+        if isinstance(payload.get("status"), str):
+            payload["status"] = payload["status"].strip().upper()
+
+        valid_statuses = {choice[0] for choice in InventoryInvoice.Status.choices}
+        new_status = payload.get("status", old_status)
+        if new_status not in valid_statuses:
+            return Response(
+                {"detail": f"Invalid status '{new_status}'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            with transaction.atomic():
+                for field, value in payload.items():
+                    setattr(instance, field, value)
+
+                if new_status == InventoryInvoice.Status.CANCELLED and instance.stock_deducted:
+                    for item in instance.items.select_related("product").all():
+                        record_stock_movement(
+                            product=item.product,
+                            tx_type=StockTransaction.TxType.IN,
+                            quantity=item.quantity,
+                            reference_type="InventoryInvoice",
+                            reference_id=str(instance.id),
+                            notes=f"Reversed cancelled invoice {instance.invoice_number}",
+                            performed_by=request.user,
+                        )
+                    instance.stock_deducted = False
+                elif (
+                    old_status == InventoryInvoice.Status.CANCELLED
+                    and new_status != InventoryInvoice.Status.CANCELLED
+                    and not instance.stock_deducted
+                ):
+                    for item in instance.items.select_related("product").all():
+                        record_stock_movement(
+                            product=item.product,
+                            tx_type=StockTransaction.TxType.OUT,
+                            quantity=item.quantity,
+                            reference_type="InventoryInvoice",
+                            reference_id=str(instance.id),
+                            notes=f"Re-issued invoice {instance.invoice_number}",
+                            performed_by=request.user,
+                        )
+                    instance.stock_deducted = True
+
+                instance.save()
+        except (InsufficientStockError, DjangoValidationError) as exc:
+            msg = getattr(exc, "message", str(exc))
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(self.get_serializer(instance).data, status=status.HTTP_200_OK)
+
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        try:
+            with transaction.atomic():
+                if instance.stock_deducted:
+                    for item in instance.items.select_related("product").all():
+                        record_stock_movement(
+                            product=item.product,
+                            tx_type=StockTransaction.TxType.IN,
+                            quantity=item.quantity,
+                            reference_type="InventoryInvoice",
+                            reference_id=str(instance.id),
+                            notes=f"Reversed deleted invoice {instance.invoice_number}",
+                            performed_by=request.user,
+                        )
+                instance.delete()
+        except (InsufficientStockError, DjangoValidationError) as exc:
+            msg = getattr(exc, "message", str(exc))
+            return Response({"detail": msg}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class InventoryHistoryView(APIView):
+    """
+    Exposes inventory-related AuditLog + StockTransaction activity for INVENTORY users.
+    """
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def get(self, request):
+        try:
+            limit = min(500, max(1, int(request.query_params.get("limit", 200))))
+        except (TypeError, ValueError):
+            limit = 200
+
+        filter_type = (request.query_params.get("type") or "ALL").strip().upper()
+        search = (request.query_params.get("search") or "").strip().lower()
+
+        entries = []
+
+        # 1. StockTransactions
+        tx_qs = StockTransaction.objects.select_related("product", "performed_by").order_by(
+            "-created_at"
+        )[:limit]
+        tx_type_map = {
+            StockTransaction.TxType.IN: ("STOCK_IN", "Stock In", "green"),
+            StockTransaction.TxType.OUT: ("STOCK_OUT", "Stock Out", "amber"),
+            StockTransaction.TxType.ADJUSTMENT: ("STOCK_ADJUSTMENT", "Stock Adjustment", "blue"),
+            StockTransaction.TxType.TRANSFER: ("STOCK_TRANSFER", "Stock Transfer", "blue"),
+            StockTransaction.TxType.RESERVE: ("STOCK_RESERVE", "Stock Reserved", "blue"),
+            StockTransaction.TxType.RELEASE: ("STOCK_RELEASE", "Stock Released", "green"),
+        }
+        for tx in tx_qs:
+            mapped_type, title, badge = tx_type_map.get(
+                tx.tx_type, (f"STOCK_{tx.tx_type}", tx.tx_type, "blue")
+            )
+            desc = (
+                f"{tx.tx_type} {tx.quantity} {tx.product.uom} of {tx.product.name} "
+                f"({tx.product.sku})"
+            )
+            if tx.notes:
+                desc = f"{desc} — {tx.notes}"
+            entries.append(
+                {
+                    "id": str(tx.id),
+                    "source": "stock_transaction",
+                    "type": mapped_type,
+                    "action": title,
+                    "title": title,
+                    "description": desc,
+                    "entity_type": "Product",
+                    "entity_id": tx.product.sku,
+                    "actor_email": tx.performed_by.email if tx.performed_by else "System",
+                    "badge_color": badge,
+                    "created_at": tx.created_at.isoformat(),
+                }
+            )
+
+        # 2. Inventory-scoped AuditLogs
+        audit_qs = (
+            AuditLog.objects.filter(
+                Q(path__startswith="/api/inventory/")
+                | Q(
+                    resource_type__in=[
+                        "Product",
+                        "ProductCategory",
+                        "InventoryInvoice",
+                        "StockTransaction",
+                        "SalesForecast",
+                        "InventorySettings",
+                        "DailyStockSnapshot",
+                    ]
+                )
+            )
+            .order_by("-created_at")[:limit]
+        )
+        for log in audit_qs:
+            path_lower = (log.path or "").lower()
+            action_upper = (log.action or "").upper()
+            res_type = log.resource_type or "Inventory"
+
+            if "invoice" in path_lower or res_type == "InventoryInvoice":
+                ev_type = f"INVOICE_{log.method or 'EVENT'}"
+                badge = "amber" if log.method == "DELETE" else "green"
+            elif "categories" in path_lower or res_type == "ProductCategory":
+                ev_type = f"CATEGORY_{log.method or 'EVENT'}"
+                badge = "blue"
+            elif "settings" in path_lower or res_type == "InventorySettings":
+                ev_type = "SETTINGS_UPDATED"
+                badge = "blue"
+            elif "products" in path_lower or res_type == "Product":
+                ev_type = f"PRODUCT_{log.method or 'EVENT'}"
+                badge = "red" if log.method == "DELETE" else "blue"
+            else:
+                ev_type = action_upper or "INVENTORY_EVENT"
+                badge = "blue"
+
+            entries.append(
+                {
+                    "id": str(log.id),
+                    "source": "audit_log",
+                    "type": ev_type,
+                    "action": log.action,
+                    "title": log.action,
+                    "description": f"{log.method} {log.path} ({log.status_code or ''})".strip(),
+                    "entity_type": res_type,
+                    "entity_id": log.resource_id or "",
+                    "actor_email": log.actor_email or "System",
+                    "badge_color": badge,
+                    "created_at": log.created_at.isoformat(),
+                }
+            )
+
+        # Filter & sort
+        if filter_type != "ALL":
+            if filter_type == "PRODUCT":
+                entries = [e for e in entries if e["type"].startswith("PRODUCT_")]
+            elif filter_type == "STOCK":
+                entries = [e for e in entries if e["type"].startswith("STOCK_")]
+            elif filter_type == "INVOICE":
+                entries = [e for e in entries if e["type"].startswith("INVOICE_")]
+            elif filter_type == "SETTINGS":
+                entries = [
+                    e
+                    for e in entries
+                    if e["type"].startswith("SETTINGS_") or e["type"].startswith("CATEGORY_")
+                ]
+
+        if search:
+            entries = [
+                e
+                for e in entries
+                if search in e["description"].lower()
+                or search in e["action"].lower()
+                or search in e["entity_id"].lower()
+                or search in e["actor_email"].lower()
+            ]
+
+        entries.sort(key=lambda e: e["created_at"], reverse=True)
+        return Response({"results": entries[:limit]}, status=status.HTTP_200_OK)
+
+
+class SalesForecastViewSet(viewsets.ModelViewSet):
+    """CRUD for early S&OP demand forecasts used by StockPlanningPage / SalesConnectPage."""
+
+    queryset = SalesForecast.objects.select_related("product", "submitted_by").all()
+    serializer_class = SalesForecastSerializer
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        fc_status = self.request.query_params.get("status")
+        if fc_status:
+            qs = qs.filter(status__iexact=fc_status)
+        product_id = self.request.query_params.get("product")
+        if product_id:
+            qs = qs.filter(product_id=product_id)
+        return qs
+
+    def perform_create(self, serializer):
+        serializer.save(submitted_by=self.request.user)
+
+
+class InventorySettingsView(APIView):
+    """Singleton GET/PATCH endpoint for org-wide inventory & invoice settings."""
+
+    permission_classes = [IsDepartmentMember]
+    department_code = "INVENTORY"
+
+    def get(self, request):
+        settings_obj = InventorySettings.get_solo()
+        return Response(
+            InventorySettingsSerializer(settings_obj).data,
+            status=status.HTTP_200_OK,
+        )
+
+    def patch(self, request):
+        settings_obj = InventorySettings.get_solo()
+        serializer = InventorySettingsSerializer(
+            settings_obj, data=request.data, partial=True
+        )
+        serializer.is_valid(raise_exception=True)
+        serializer.save(updated_by=request.user)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+

@@ -12,6 +12,8 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
   const { currentCode, currencyInfo } = useCurrency();
 
   const [duplicateWarning, setDuplicateWarning] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const [formData, setFormData] = useState({
     name: '',
@@ -34,7 +36,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
     if (editProduct) {
       setFormData({
         name: editProduct.name || '',
-        id: editProduct.id || '',
+        id: editProduct.sku || editProduct.id || '',
         category: editProduct.category || 'General',
         customCategory: '',
         description: editProduct.description || '',
@@ -63,6 +65,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
       });
     }
     setErrors({});
+    setSubmitError('');
   }, [editProduct, isOpen, categories]);
 
   if (!isOpen) return null;
@@ -87,8 +90,9 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
     if (!trimmedSku && !editProduct) {
       errs.id = 'Product SKU / ID is required (use Auto-SKU or enter code)';
     } else if (!editProduct) {
-      // Prevent accidental duplicate SKU!
-      const duplicate = products.find(p => p.id.toUpperCase() === trimmedSku);
+      const duplicate = products.find(
+        p => (p.sku || String(p.id)).toUpperCase() === trimmedSku
+      );
       if (duplicate) {
         errs.id = `SKU "${trimmedSku}" is already in use by "${duplicate.name}". Each SKU must be unique.`;
       }
@@ -102,7 +106,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
     return Object.keys(errs).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
 
@@ -115,7 +119,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
       }
     }
 
-    const finalId = formData.id.trim().toUpperCase() || `SKU-${Date.now().toString().slice(-5)}`;
+    const finalSku = formData.id.trim().toUpperCase() || `SKU-${Date.now().toString().slice(-5)}`;
     const finalCategory = formData.category === 'Custom' && formData.customCategory.trim()
       ? formData.customCategory.trim()
       : formData.category;
@@ -125,7 +129,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
     const initialQty = Number(formData.stock) || 0;
 
     const productPayload = {
-      id: finalId,
+      sku: finalSku,
       name: formData.name.trim(),
       category: finalCategory,
       description: formData.description.trim(),
@@ -139,29 +143,37 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
       location: formData.location.trim() || 'Main Warehouse'
     };
 
-    if (editProduct) {
-      dispatch(updateProduct(productPayload));
-      dispatch(addLog({
-        actionType: 'UPDATE_PRODUCT',
-        entityId: finalId,
-        entityType: 'Product',
-        title: 'Product Updated',
-        description: `Updated details for ${productPayload.name} (SKU: ${finalId})`,
-        actor: 'Administrator'
-      }));
-    } else {
-      dispatch(addProduct(productPayload));
-      dispatch(addLog({
-        actionType: 'CREATE_PRODUCT',
-        entityId: finalId,
-        entityType: 'Product',
-        title: 'Product Created',
-        description: `Created new product ${productPayload.name} (SKU: ${finalId}) with initial quantity ${initialQty} ${productPayload.unit}`,
-        actor: 'Administrator'
-      }));
-    }
+    setSubmitting(true);
+    setSubmitError('');
 
-    onClose();
+    try {
+      if (editProduct) {
+        await dispatch(updateProduct({ id: editProduct.id, ...productPayload })).unwrap();
+        dispatch(addLog({
+          actionType: 'UPDATE_PRODUCT',
+          entityId: finalSku,
+          entityType: 'Product',
+          title: 'Product Updated',
+          description: `Updated details for ${productPayload.name} (SKU: ${finalSku})`,
+          actor: 'Administrator'
+        }));
+      } else {
+        await dispatch(addProduct(productPayload)).unwrap();
+        dispatch(addLog({
+          actionType: 'CREATE_PRODUCT',
+          entityId: finalSku,
+          entityType: 'Product',
+          title: 'Product Created',
+          description: `Created new product ${productPayload.name} (SKU: ${finalSku}) with initial quantity ${initialQty} ${productPayload.unit}`,
+          actor: 'Administrator'
+        }));
+      }
+      onClose();
+    } catch (err) {
+      setSubmitError(typeof err === 'string' ? err : err?.message || 'Failed to save product.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const isEditing = !!editProduct;
@@ -188,13 +200,19 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
               {isEditing ? 'Edit Inventory Product' : 'Add New Inventory Product'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isEditing ? `Modify details for SKU: ${editProduct.id}` : 'Create a fresh hardware item for real-time stock tracking'}
+              {isEditing ? `Modify details for SKU: ${editProduct.sku || editProduct.id}` : 'Create a fresh hardware item for real-time stock tracking'}
             </p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          
+          {submitError && (
+            <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg text-xs text-red-600 dark:text-red-400 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           {duplicateWarning && (
             <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded-lg shadow-sm">
               <div className="flex items-start gap-3">
@@ -204,7 +222,7 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
                     Potential Duplicate Product Detected
                   </h4>
                   <p className="text-xs text-amber-800 dark:text-amber-300 mb-3 leading-relaxed">
-                    A product named <strong>"{duplicateWarning.name}"</strong> already exists with SKU <strong className="font-mono">{duplicateWarning.id}</strong>. 
+                    A product named <strong>"{duplicateWarning.name}"</strong> already exists with SKU <strong className="font-mono">{duplicateWarning.sku || duplicateWarning.id}</strong>. 
                     If this is the same product, please use the existing one to maintain accurate inventory records.
                   </p>
                   <div className="flex items-center gap-3">
@@ -458,10 +476,11 @@ export default function AddProductModal({ isOpen, onClose, editProduct = null })
             </button>
             <button
               type="submit"
-              className="px-5 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#ea580c] text-white rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
+              disabled={submitting}
+              className="px-5 py-2 text-xs font-semibold bg-[#FF6A00] hover:bg-[#ea580c] text-white rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95 disabled:opacity-50"
             >
               {isEditing ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-              <span>{isEditing ? 'Save Product Changes' : 'Create Product SKU'}</span>
+              <span>{submitting ? 'Saving...' : isEditing ? 'Save Product Changes' : 'Create Product SKU'}</span>
             </button>
           </div>
 

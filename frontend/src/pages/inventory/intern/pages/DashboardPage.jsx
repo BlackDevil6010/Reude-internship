@@ -369,16 +369,19 @@ export default function DashboardPage({ onNavigate }) {
                 No recent activity logged yet. Real-time actions will appear here.
               </div>
             ) : (
-              recentActivities.map(log => (
+              recentActivities.map(log => {
+                const timeStr = log.time || (log.created_at ? new Date(log.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '');
+                const dateStr = log.date || (log.created_at ? String(log.created_at).split('T')[0] : '');
+                return (
                 <div key={log.id} className="py-3 flex items-start justify-between gap-3 text-xs">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-slate-900 dark:text-white">
-                        {log.action}
+                        {log.title || log.action}
                       </span>
-                      {log.entityId && (
+                      {(log.entityId || log.entity_id) && (
                         <span className="font-mono text-[10px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-slate-500">
-                          {log.entityId}
+                          {log.entityId || log.entity_id}
                         </span>
                       )}
                     </div>
@@ -387,11 +390,12 @@ export default function DashboardPage({ onNavigate }) {
                     </p>
                   </div>
                   <div className="text-right whitespace-nowrap text-[11px] text-slate-400 shrink-0">
-                    <div className="font-medium text-slate-600 dark:text-slate-300">{log.time}</div>
-                    <div>{log.date}</div>
+                    <div className="font-medium text-slate-600 dark:text-slate-300">{timeStr}</div>
+                    <div>{dateStr}</div>
                   </div>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -435,7 +439,7 @@ export default function DashboardPage({ onNavigate }) {
                   <div key={prod.id} className="py-3 flex items-center justify-between text-xs">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-slate-900 dark:text-white">{prod.id}</span>
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">{prod.sku || prod.id}</span>
                         <span className="text-slate-400">·</span>
                         <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">{prod.name}</span>
                       </div>

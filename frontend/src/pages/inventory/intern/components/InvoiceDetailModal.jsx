@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { updateInvoiceStatus } from '../redux/slices/invoicesSlice.js';
-import { addLog } from '../redux/slices/historySlice.js';
+import { fetchHistory } from '../redux/slices/historySlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import ReudeLogo from './ReudeLogo.jsx';
 import {
@@ -216,19 +216,16 @@ export default function InvoiceDetailModal({ isOpen, onClose, invoice, onStatusC
     link.click();
   };
 
-  const handleToggleStatus = (newStatus) => {
+  const handleToggleStatus = async (newStatus) => {
     if (onStatusChange) {
       onStatusChange(invoice.id, newStatus);
     } else {
-      dispatch(updateInvoiceStatus({ id: invoice.id, status: newStatus }));
-      dispatch(addLog({
-        actionType: 'UPDATE_INVOICE',
-        entityId: invoice.id,
-        entityType: 'Invoice',
-        title: 'Invoice Status Changed',
-        description: `Updated status of Invoice ${invoice.invoiceNumber} to "${newStatus}"`,
-        actor: 'Administrator'
-      }));
+      try {
+        await dispatch(updateInvoiceStatus({ id: invoice.id, status: newStatus })).unwrap();
+        dispatch(fetchHistory());
+      } catch (err) {
+        console.error('Failed to update invoice status:', err);
+      }
     }
   };
 

@@ -1,9 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
 import { createInvoice } from '../redux/slices/invoicesSlice.js';
-import { deductStockForInvoice } from '../redux/slices/productsSlice.js';
-import { incrementNextInvoiceNumber } from '../redux/slices/settingsSlice.js';
-import { addLog } from '../redux/slices/historySlice.js';
+import { fetchSettings, incrementNextInvoiceNumber } from '../redux/slices/settingsSlice.js';
+import { fetchHistory } from '../redux/slices/historySlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import {
   Receipt,
@@ -120,69 +119,56 @@ export default function CreateInvoiceModal({ isOpen, onClose }) {
     return true;
   };
 
-  const handleSubmit = (e) => {
+  const [submitting, setSubmitting] = useState(false);
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!validate()) return;
+    if (!validate() || submitting) return;
 
-    const now = new Date();
-    const invoicePayload = {
-      id: invoiceNumber.trim(),
-      invoiceNumber: invoiceNumber.trim(),
-      date,
-      time: now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-      customer: {
-        name: customer.name.trim(),
-        email: customer.email.trim(),
-        phone: customer.phone.trim(),
-        address: customer.address.trim()
-      },
-      items: items.map(item => {
-        const prod = products.find(p => p.id === item.productId);
-        return {
-          productId: item.productId,
-          name: prod ? prod.name : item.productId,
-          unit: prod?.unit || 'units',
-          quantity: Number(item.quantity),
-          unitPrice: Number(item.unitPrice),
-          total: Number(item.quantity) * Number(item.unitPrice)
-        };
-      }),
-      subtotal,
-      taxRate: Number(taxRate) || 0,
-      taxAmount,
-      discountAmount: discount,
-      total: finalTotal,
-      totalAmount: finalTotal,
-      currency: currencyInfo.code,
-      status,
-      paymentMethod,
-      notes: notes.trim()
-    };
+    setSubmitting(true);
+    setError('');
+    try {
+      const invoicePayload = {
+        invoiceNumber: invoiceNumber.trim(),
+        date,
+        customer: {
+          name: customer.name.trim(),
+          email: customer.email.trim(),
+          phone: customer.phone.trim(),
+          address: customer.address.trim()
+        },
+        items: items.map(item => {
+          const prod = products.find(p => String(p.id) === String(item.productId));
+          return {
+            productId: item.productId,
+            name: prod ? prod.name : item.productId,
+            unit: prod?.unit || prod?.uom || 'units',
+            quantity: Number(item.quantity),
+            unitPrice: Number(item.unitPrice)
+          };
+        }),
+        subtotal,
+        taxRate: Number(taxRate) || 0,
+        taxAmount,
+        discountAmount: discount,
+        total: finalTotal,
+        totalAmount: finalTotal,
+        currency: currencyInfo.code,
+        status,
+        paymentMethod,
+        notes: notes.trim()
+      };
 
-    // 1. Create Invoice
-    dispatch(createInvoice(invoicePayload));
-
-    // 2. Increment next invoice number in settings
-    dispatch(incrementNextInvoiceNumber());
-
-    // 3. Deduct Inventory Stock in Real-Time! (Requirement #6 & #12)
-    dispatch(deductStockForInvoice(
-      items.map(item => ({ productId: item.productId, quantity: Number(item.quantity) }))
-    ));
-
-    // 4. Record Audit History Log
-    dispatch(addLog({
-      actionType: 'CREATE_INVOICE',
-      entityId: invoiceNumber.trim(),
-      entityType: 'Invoice',
-      title: 'Invoice Created & Inventory Deducted',
-      description: `Issued Invoice ${invoiceNumber.trim()} to ${customer.name.trim()} for total ${format(finalTotal)}. Deducted ${items.reduce((s, it) => s + Number(it.quantity), 0)} items from stock.`,
-      actor: 'Administrator'
-    }));
-
-    onClose();
+      await dispatch(createInvoice(invoicePayload)).unwrap();
+      dispatch(incrementNextInvoiceNumber());
+      dispatch(fetchSettings());
+      dispatch(fetchHistory());
+      onClose();
+    } catch (err) {
+      setError(typeof err === 'string' ? err : err?.message || 'Failed to create invoice.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (

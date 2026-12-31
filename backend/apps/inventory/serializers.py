@@ -1,6 +1,18 @@
+from decimal import Decimal
+
+from django.utils import timezone
 from rest_framework import serializers
 
-from .models import DailyStockSnapshot, Product, ProductCategory, StockTransaction
+from .models import (
+    DailyStockSnapshot,
+    InventoryInvoice,
+    InventoryInvoiceItem,
+    InventorySettings,
+    Product,
+    ProductCategory,
+    SalesForecast,
+    StockTransaction,
+)
 
 
 class ProductCategorySerializer(serializers.ModelSerializer):
@@ -46,6 +58,8 @@ class ProductSerializer(serializers.ModelSerializer):
             "reserved_quantity",
             "available_quantity",
             "reorder_level",
+            "supplier",
+            "location",
             "is_low_stock",
             "is_out_of_stock",
             "is_active",
@@ -108,3 +122,151 @@ class DailyStockSnapshotSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "captured_by", "created_at", "updated_at"]
+
+
+class InventoryInvoiceItemSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = InventoryInvoiceItem
+        fields = [
+            "id",
+            "product",
+            "product_sku",
+            "product_name",
+            "unit",
+            "quantity",
+            "unit_price",
+            "line_total",
+        ]
+        read_only_fields = ["id", "product_sku", "product_name", "line_total"]
+
+    def validate_quantity(self, value):
+        if value is None or value <= Decimal("0.00"):
+            raise serializers.ValidationError("Quantity must be greater than zero.")
+        return value
+
+    def validate_unit_price(self, value):
+        if value is None or value < Decimal("0.00"):
+            raise serializers.ValidationError("Unit price cannot be negative.")
+        return value
+
+
+class InventoryInvoiceSerializer(serializers.ModelSerializer):
+    items = InventoryInvoiceItemSerializer(many=True)
+    invoice_number = serializers.CharField(max_length=64, required=False, allow_blank=True)
+    invoice_date = serializers.DateField(required=False, default=timezone.localdate)
+    created_by_email = serializers.EmailField(
+        source="created_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = InventoryInvoice
+        fields = [
+            "id",
+            "invoice_number",
+            "invoice_date",
+            "customer_name",
+            "customer_email",
+            "customer_phone",
+            "customer_address",
+            "subtotal",
+            "tax_rate",
+            "tax_amount",
+            "discount_amount",
+            "total_amount",
+            "currency",
+            "status",
+            "payment_method",
+            "notes",
+            "stock_deducted",
+            "items",
+            "created_by",
+            "created_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "subtotal",
+            "tax_amount",
+            "total_amount",
+            "stock_deducted",
+            "created_by",
+            "created_at",
+            "updated_at",
+        ]
+
+    def to_internal_value(self, data):
+        if isinstance(data, dict) and isinstance(data.get("status"), str):
+            data = dict(data)
+            data["status"] = data["status"].strip().upper()
+        return super().to_internal_value(data)
+
+    def validate_items(self, value):
+        if not value:
+            raise serializers.ValidationError("Invoice must include at least one item.")
+        return value
+
+
+class SalesForecastSerializer(serializers.ModelSerializer):
+    product_sku = serializers.CharField(source="product.sku", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True)
+    submitted_by_email = serializers.EmailField(
+        source="submitted_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = SalesForecast
+        fields = [
+            "id",
+            "product",
+            "product_sku",
+            "product_name",
+            "customer_segment",
+            "expected_qty",
+            "expected_date",
+            "confidence",
+            "status",
+            "notes",
+            "submitted_by",
+            "submitted_by_email",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "submitted_by", "created_at", "updated_at"]
+
+    def validate_expected_qty(self, value):
+        if value is None or value <= Decimal("0.00"):
+            raise serializers.ValidationError("Expected quantity must be greater than zero.")
+        return value
+
+
+class InventorySettingsSerializer(serializers.ModelSerializer):
+    updated_by_email = serializers.EmailField(
+        source="updated_by.email", read_only=True, default=None
+    )
+
+    class Meta:
+        model = InventorySettings
+        fields = [
+            "id",
+            "company_name",
+            "tagline",
+            "email",
+            "phone",
+            "address",
+            "website",
+            "tax_id",
+            "invoice_prefix",
+            "next_invoice_number",
+            "default_tax_rate",
+            "default_tax_label",
+            "default_payment_terms",
+            "default_notes",
+            "default_reorder_level",
+            "default_unit",
+            "updated_by",
+            "updated_by_email",
+            "updated_at",
+        ]
+        read_only_fields = ["id", "updated_by", "updated_at"]
+

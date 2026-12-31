@@ -1,65 +1,6 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import api from '../../../../../api/axios.js';
 
-const PLANNING_KEY = 'reude_erp_planning';
-
-const loadPlanningState = () => {
-  try {
-    const raw = localStorage.getItem(PLANNING_KEY);
-    if (!raw) {
-      return {
-        dailySnapshots: [],
-        salesOrders: [],
-        salesForecasts: [],
-        projectRequests: [],
-        purchaseRequests: [],
-        teamMessages: [],
-        lastSyncedAt: null
-      };
-    }
-    const parsed = JSON.parse(raw);
-    return {
-      dailySnapshots: Array.isArray(parsed.dailySnapshots) ? parsed.dailySnapshots : [],
-      salesOrders: Array.isArray(parsed.salesOrders) ? parsed.salesOrders : [],
-      salesForecasts: Array.isArray(parsed.salesForecasts) ? parsed.salesForecasts : [],
-      projectRequests: Array.isArray(parsed.projectRequests) ? parsed.projectRequests : [],
-      purchaseRequests: Array.isArray(parsed.purchaseRequests) ? parsed.purchaseRequests : [],
-      teamMessages: Array.isArray(parsed.teamMessages) ? parsed.teamMessages : [],
-      lastSyncedAt: parsed.lastSyncedAt || null
-    };
-  } catch (err) {
-    console.error('Error loading planning state:', err);
-    return {
-      dailySnapshots: [],
-      salesOrders: [],
-      salesForecasts: [],
-      projectRequests: [],
-      purchaseRequests: [],
-      teamMessages: [],
-      lastSyncedAt: null
-    };
-  }
-};
-
-const persistPlanningState = (state) => {
-  try {
-    localStorage.setItem(
-      PLANNING_KEY,
-      JSON.stringify({
-        dailySnapshots: state.dailySnapshots,
-        salesOrders: state.salesOrders,
-        salesForecasts: state.salesForecasts,
-        projectRequests: state.projectRequests,
-        purchaseRequests: state.purchaseRequests,
-        teamMessages: state.teamMessages,
-        lastSyncedAt: state.lastSyncedAt
-      })
-    );
-  } catch (err) {
-    console.error('Error persisting planning state:', err);
-  }
-};
-
 const makeCode = (prefix) => {
   const d = new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -72,6 +13,47 @@ const extractList = (data) => {
   if (Array.isArray(data?.results)) return data.results;
   if (Array.isArray(data?.data)) return data.data;
   return [];
+};
+
+const normalizeDailySnapshots = (rawSnapshots = []) => {
+  const byDate = new Map();
+  rawSnapshots.forEach((s) => {
+    const dateKey = s.snapshot_date || s.date;
+    if (!dateKey) return;
+    const existing = byDate.get(dateKey);
+    const opening = Number(s.opening_stock ?? s.openingStock) || 0;
+    const sIn = Number(s.stock_in ?? s.stockIn) || 0;
+    const sOut = Number(s.stock_out ?? s.stockOut) || 0;
+    const closing = Number(s.closing_stock ?? s.closingStock) || 0;
+
+    if (!existing) {
+      byDate.set(dateKey, {
+        id: s.id || `SNAP-${dateKey}`,
+        date: dateKey,
+        openingStock: opening,
+        totalOnHand: closing,
+        totalReserved: Number(s.total_reserved ?? s.totalReserved) || 0,
+        totalAvailable: Number(s.total_available ?? s.totalAvailable ?? closing) || 0,
+        stockIn: sIn,
+        stockOut: sOut,
+        closingStock: closing,
+        netChange: sIn - sOut,
+        notes: s.notes || 'End-of-day stock verification snapshot',
+        capturedBy: s.captured_by_email || s.capturedBy || 'Inventory Lead',
+        capturedAt: s.created_at || s.capturedAt || new Date().toISOString()
+      });
+    } else {
+      existing.openingStock += opening;
+      existing.totalOnHand += closing;
+      existing.totalAvailable += Number(s.total_available ?? s.totalAvailable ?? closing) || 0;
+      existing.stockIn += sIn;
+      existing.stockOut += sOut;
+      existing.closingStock += closing;
+      existing.netChange = existing.stockIn - existing.stockOut;
+    }
+  });
+
+  return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 120);
 };
 
 const normalizeSalesQueueOrder = (o) => {
@@ -128,6 +110,41 @@ const normalizeProjectRequest = (r) => {
     updatedAt: r.created_at || new Date().toISOString()
   };
 };
+
+const normalizePurchaseRequest = (pr) => ({
+  id: pr.id,
+  requestNumber: pr.request_number || pr.requestNumber || String(pr.id),
+  productId: pr.product || pr.productId || '',
+  sku: String(pr.product_sku || pr.sku || '').toUpperCase(),
+  productName: pr.product_name || pr.productName || pr.product_sku || '',
+  quantity: Math.max(1, Number(pr.quantity) || 1),
+  estimatedCost: Math.max(0, Number(pr.estimated_cost ?? pr.estimatedCost) || 0),
+  source: pr.source || 'DEMAND_PLANNING',
+  status: String(pr.status || 'PENDING_APPROVAL').toUpperCase(),
+  justification: pr.justification || '',
+  requestedBy: pr.requested_by_email || pr.requestedBy || 'Inventory Team',
+  targetDepartment: 'FINANCE',
+  fromBackend: true,
+  createdAt: pr.created_at || new Date().toISOString(),
+  updatedAt: pr.updated_at || pr.created_at || new Date().toISOString()
+});
+
+const normalizeSalesForecast = (f) => ({
+  id: f.id,
+  productId: f.product || f.productId || '',
+  sku: String(f.product_sku || f.sku || '').toUpperCase(),
+  productName: f.product_name || f.productName || f.product_sku || '',
+  customerSegment: f.customer_segment || f.customerSegment || 'Enterprise Sales',
+  expectedQty: Math.max(1, Number(f.expected_qty ?? f.expectedQty) || 1),
+  expectedDate: f.expected_date || f.expectedDate || '',
+  confidence: String(f.confidence || 'MEDIUM').toUpperCase(),
+  submittedBy: f.submitted_by_email || f.submittedBy || 'Sales Team',
+  notes: f.notes || '',
+  status: String(f.status || 'ACTIVE').toUpperCase(),
+  fromBackend: true,
+  createdAt: f.created_at || new Date().toISOString(),
+  updatedAt: f.updated_at || f.created_at || new Date().toISOString()
+});
 
 export const serializeTeamHubContent = ({
   channel = 'GENERAL',
@@ -200,8 +217,8 @@ export const fetchSalesFulfillmentQueue = createAsyncThunk(
       return extractList(res.data).map(normalizeSalesQueueOrder);
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to load sales fulfillment queue.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to load sales fulfillment queue.'
       });
     }
   }
@@ -215,8 +232,8 @@ export const fulfillSalesOrderOnServer = createAsyncThunk(
       return res.data;
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to fulfill sales order.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to fulfill sales order.'
       });
     }
   }
@@ -230,8 +247,8 @@ export const fetchProjectRequests = createAsyncThunk(
       return extractList(res.data).map(normalizeProjectRequest);
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to load project material requests.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to load project material requests.'
       });
     }
   }
@@ -245,8 +262,8 @@ export const reserveProjectRequestOnServer = createAsyncThunk(
       return { id, data: res.data };
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to reserve project materials.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to reserve project materials.'
       });
     }
   }
@@ -260,8 +277,8 @@ export const issueProjectRequestOnServer = createAsyncThunk(
       return { id, data: res.data };
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to issue project materials.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to issue project materials.'
       });
     }
   }
@@ -275,8 +292,8 @@ export const fetchTeamHubMessages = createAsyncThunk(
       return extractList(res.data).map(normalizeTeamHubMessage);
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to load team hub messages.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to load team hub messages.'
       });
     }
   }
@@ -294,33 +311,153 @@ export const postTeamHubMessage = createAsyncThunk(
       return normalizeTeamHubMessage(res.data);
     } catch (err) {
       return rejectWithValue({
-        status: err?.response?.status || 0,
-        message: err?.response?.data?.detail || err?.message || 'Failed to send team hub message.'
+        status: err?.status || 0,
+        message: err?.message || 'Failed to send team hub message.'
       });
     }
   }
 );
 
-// Live sync with REUDE Django API (falls back silently to localStorage)
+export const fetchDailySnapshots = createAsyncThunk(
+  'planning/fetchDailySnapshots',
+  async (days = 30, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/inventory/planning/daily-stock/', { params: { days } });
+      return normalizeDailySnapshots(res.data?.snapshots || []);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to load daily stock snapshots.');
+    }
+  }
+);
+
+export const captureDailySnapshot = createAsyncThunk(
+  'planning/captureDailySnapshot',
+  async (payload = {}, { rejectWithValue }) => {
+    try {
+      const res = await api.post('/inventory/planning/daily-stock/snapshot/', {
+        snapshot_date: payload.date || new Date().toISOString().slice(0, 10),
+        notes: payload.notes || 'End-of-day stock verification snapshot',
+        ...(payload.productId ? { product: payload.productId } : {})
+      });
+      return normalizeDailySnapshots(res.data?.snapshots || []);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to capture daily stock snapshot.');
+    }
+  }
+);
+
+export const fetchPurchaseRequests = createAsyncThunk(
+  'planning/fetchPurchaseRequests',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/procurement/purchase-requests/');
+      return extractList(res.data).map(normalizePurchaseRequest);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to load purchase requests.');
+    }
+  }
+);
+
+export const addPurchaseRequest = createAsyncThunk(
+  'planning/addPurchaseRequest',
+  async (raw, { rejectWithValue }) => {
+    try {
+      const res = await api.post('/procurement/purchase-requests/', {
+        product: raw.productId || raw.product,
+        quantity: Math.max(1, Number(raw.quantity) || 1),
+        estimated_cost: Math.max(0, Number(raw.estimatedCost) || 0),
+        justification: String(raw.justification || '').trim()
+      });
+      return normalizePurchaseRequest(res.data);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to create purchase request.');
+    }
+  }
+);
+
+export const fetchSalesForecasts = createAsyncThunk(
+  'planning/fetchSalesForecasts',
+  async (_, { rejectWithValue }) => {
+    try {
+      const res = await api.get('/inventory/planning/forecasts/');
+      return extractList(res.data).map(normalizeSalesForecast);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to load sales forecasts.');
+    }
+  }
+);
+
+export const addSalesForecast = createAsyncThunk(
+  'planning/addSalesForecast',
+  async (raw, { rejectWithValue }) => {
+    try {
+      const res = await api.post('/inventory/planning/forecasts/', {
+        product: raw.productId || raw.product,
+        customer_segment: String(raw.customerSegment || 'Enterprise Sales').trim(),
+        expected_qty: Math.max(1, Number(raw.expectedQty) || 1),
+        expected_date: raw.expectedDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
+        confidence: String(raw.confidence || 'MEDIUM').toUpperCase(),
+        status: String(raw.status || 'ACTIVE').toUpperCase(),
+        notes: String(raw.notes || '').trim()
+      });
+      return normalizeSalesForecast(res.data);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to create sales forecast.');
+    }
+  }
+);
+
+export const updateSalesForecastStatus = createAsyncThunk(
+  'planning/updateSalesForecastStatus',
+  async ({ id, status }, { rejectWithValue }) => {
+    try {
+      const res = await api.patch(`/inventory/planning/forecasts/${id}/`, {
+        status: String(status || 'ACTIVE').toUpperCase()
+      });
+      return normalizeSalesForecast(res.data);
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to update forecast status.');
+    }
+  }
+);
+
+export const deleteSalesForecast = createAsyncThunk(
+  'planning/deleteSalesForecast',
+  async (id, { rejectWithValue }) => {
+    try {
+      await api.delete(`/inventory/planning/forecasts/${id}/`);
+      return id;
+    } catch (err) {
+      return rejectWithValue(err?.message || 'Failed to delete forecast.');
+    }
+  }
+);
+
 export const syncPlanningFromServer = createAsyncThunk(
   'planning/syncFromServer',
   async (_, { rejectWithValue }) => {
     try {
-      const [dashRes, salesRes, projRes, commRes, prRes] = await Promise.allSettled([
-        api.get('/inventory/dashboard/'),
+      const [dailyRes, salesRes, projRes, commRes, prRes, fcRes] = await Promise.allSettled([
+        api.get('/inventory/planning/daily-stock/'),
         api.get('/sales/fulfillment-queue/'),
         api.get('/inventory/project-requests/'),
         api.get('/communications/messages/?channel=3-team-hub'),
-        api.get('/procurement/purchase-requests/')
+        api.get('/procurement/purchase-requests/'),
+        api.get('/inventory/planning/forecasts/')
       ]);
 
-      const anySuccess = [dashRes, salesRes, projRes, commRes, prRes].some(
+      const anySuccess = [dailyRes, salesRes, projRes, commRes, prRes, fcRes].some(
         (r) => r.status === 'fulfilled'
       );
 
       if (!anySuccess) {
-        return rejectWithValue('Backend planning API unavailable. Using local workspace data.');
+        return rejectWithValue('Backend planning API unavailable.');
       }
+
+      const dailyData =
+        dailyRes.status === 'fulfilled'
+          ? normalizeDailySnapshots(dailyRes.value.data?.snapshots || [])
+          : null;
 
       const salesData =
         salesRes.status === 'fulfilled'
@@ -339,28 +476,38 @@ export const syncPlanningFromServer = createAsyncThunk(
 
       const prData =
         prRes.status === 'fulfilled'
-          ? extractList(prRes.value.data)
+          ? extractList(prRes.value.data).map(normalizePurchaseRequest)
+          : null;
+
+      const fcData =
+        fcRes.status === 'fulfilled'
+          ? extractList(fcRes.value.data).map(normalizeSalesForecast)
           : null;
 
       return {
-        dailySnapshots: dashRes.status === 'fulfilled' ? (dashRes.value.data?.snapshots || undefined) : undefined,
+        dailySnapshots: dailyData || undefined,
         salesOrders: salesData || undefined,
         projectRequests: projData || undefined,
         teamMessages: commData || undefined,
         purchaseRequests: prData || undefined,
+        salesForecasts: fcData || undefined,
         timestamp: new Date().toISOString()
       };
     } catch (err) {
-      return rejectWithValue(err?.message || 'Offline mode active');
+      return rejectWithValue(err?.message || 'Planning sync failed.');
     }
   }
 );
 
-const loaded = loadPlanningState();
-
 const initialState = {
-  ...loaded,
-  syncStatus: 'idle', // 'idle' | 'syncing' | 'connected' | 'offline'
+  dailySnapshots: [],
+  salesOrders: [],
+  salesForecasts: [],
+  projectRequests: [],
+  purchaseRequests: [],
+  teamMessages: [],
+  lastSyncedAt: null,
+  syncStatus: 'idle',
   syncError: null
 };
 
@@ -368,39 +515,6 @@ export const planningSlice = createSlice({
   name: 'planning',
   initialState,
   reducers: {
-    // --- Daily Stock Snapshot ---
-    captureDailySnapshot: (state, action) => {
-      const { date, totalOnHand, totalReserved, totalAvailable, stockIn, stockOut, notes, capturedBy } = action.payload;
-      const snapDate = date || new Date().toISOString().slice(0, 10);
-      const now = new Date().toISOString();
-
-      const existingIdx = state.dailySnapshots.findIndex(s => s.date === snapDate);
-      const record = {
-        id: existingIdx >= 0 ? state.dailySnapshots[existingIdx].id : `SNAP-${snapDate}`,
-        date: snapDate,
-        totalOnHand: Number(totalOnHand) || 0,
-        totalReserved: Number(totalReserved) || 0,
-        totalAvailable: Number(totalAvailable) || 0,
-        stockIn: Number(stockIn) || 0,
-        stockOut: Number(stockOut) || 0,
-        netChange: (Number(stockIn) || 0) - (Number(stockOut) || 0),
-        notes: notes || 'End-of-day stock verification snapshot',
-        capturedBy: capturedBy || 'Inventory Lead',
-        capturedAt: now
-      };
-
-      if (existingIdx >= 0) {
-        state.dailySnapshots[existingIdx] = record;
-      } else {
-        state.dailySnapshots.unshift(record);
-      }
-
-      state.dailySnapshots.sort((a, b) => b.date.localeCompare(a.date));
-      state.dailySnapshots = state.dailySnapshots.slice(0, 120);
-      persistPlanningState(state);
-    },
-
-    // --- Sales Team Fulfillment Orders ---
     addSalesOrder: (state, action) => {
       const raw = action.payload;
       const now = new Date().toISOString();
@@ -415,34 +529,30 @@ export const planningSlice = createSlice({
         quantity: Math.max(1, Number(raw.quantity) || 1),
         priority: raw.priority || 'MEDIUM',
         dueDate: raw.dueDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10),
-        status: raw.status || 'PENDING', // PENDING | RESERVED | FULFILLED | CANCELLED
+        status: raw.status || 'PENDING',
         notes: String(raw.notes || '').trim(),
         createdAt: now,
         updatedAt: now
       };
       state.salesOrders.unshift(order);
-      persistPlanningState(state);
     },
 
     updateSalesOrderStatus: (state, action) => {
       const { id, status, notes } = action.payload;
-      const order = state.salesOrders.find(o => o.id === id);
+      const order = state.salesOrders.find((o) => o.id === id);
       if (order) {
         order.status = status;
         if (notes !== undefined) order.notes = notes;
         order.updatedAt = new Date().toISOString();
         if (status === 'FULFILLED') order.fulfilledAt = order.updatedAt;
         if (status === 'RESERVED') order.reservedAt = order.updatedAt;
-        persistPlanningState(state);
       }
     },
 
     deleteSalesOrder: (state, action) => {
-      state.salesOrders = state.salesOrders.filter(o => o.id !== action.payload);
-      persistPlanningState(state);
+      state.salesOrders = state.salesOrders.filter((o) => o.id !== action.payload);
     },
 
-    // --- Project Team Material Requests ---
     addProjectRequest: (state, action) => {
       const raw = action.payload;
       const now = new Date().toISOString();
@@ -458,60 +568,33 @@ export const planningSlice = createSlice({
         quantity: Math.max(1, Number(raw.quantity) || 1),
         priority: raw.priority || 'MEDIUM',
         neededBy: raw.neededBy || new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10),
-        status: raw.status || 'PENDING', // PENDING | RESERVED | ISSUED | CANCELLED
+        status: raw.status || 'PENDING',
         notes: String(raw.notes || '').trim(),
         createdAt: now,
         updatedAt: now
       };
       state.projectRequests.unshift(req);
-      persistPlanningState(state);
     },
 
     updateProjectRequestStatus: (state, action) => {
       const { id, status, notes } = action.payload;
-      const req = state.projectRequests.find(r => r.id === id);
+      const req = state.projectRequests.find((r) => r.id === id);
       if (req) {
         req.status = status;
         if (notes !== undefined) req.notes = notes;
         req.updatedAt = new Date().toISOString();
         if (status === 'ISSUED') req.issuedAt = req.updatedAt;
         if (status === 'RESERVED') req.reservedAt = req.updatedAt;
-        persistPlanningState(state);
       }
     },
 
     deleteProjectRequest: (state, action) => {
-      state.projectRequests = state.projectRequests.filter(r => r.id !== action.payload);
-      persistPlanningState(state);
-    },
-
-    // --- Purchase Requests (Demand -> Procurement -> Finance Approval) ---
-    addPurchaseRequest: (state, action) => {
-      const raw = action.payload;
-      const now = new Date().toISOString();
-      const pr = {
-        id: raw.id || makeCode('PR'),
-        requestNumber: raw.requestNumber || makeCode('PR'),
-        productId: String(raw.productId || '').trim(),
-        sku: String(raw.sku || raw.productId || '').trim().toUpperCase(),
-        productName: String(raw.productName || '').trim(),
-        quantity: Math.max(1, Number(raw.quantity) || 1),
-        estimatedCost: Math.max(0, Number(raw.estimatedCost) || 0),
-        source: raw.source || 'DEMAND_PLANNING', // DEMAND_PLANNING | LOW_STOCK | MANUAL
-        status: raw.status || 'PENDING_APPROVAL', // PENDING_APPROVAL | APPROVED | ORDERED | REJECTED
-        justification: String(raw.justification || '').trim(),
-        requestedBy: raw.requestedBy || 'Inventory Team',
-        targetDepartment: 'FINANCE',
-        createdAt: now,
-        updatedAt: now
-      };
-      state.purchaseRequests.unshift(pr);
-      persistPlanningState(state);
+      state.projectRequests = state.projectRequests.filter((r) => r.id !== action.payload);
     },
 
     updatePurchaseRequestStatus: (state, action) => {
       const { id, status, grnNumber } = action.payload;
-      const pr = state.purchaseRequests.find(p => p.id === id);
+      const pr = state.purchaseRequests.find((p) => String(p.id) === String(id));
       if (pr) {
         pr.status = status;
         pr.updatedAt = new Date().toISOString();
@@ -519,79 +602,38 @@ export const planningSlice = createSlice({
           pr.receivedAt = pr.updatedAt;
           pr.grnNumber = grnNumber || makeCode('GRN');
         }
-        persistPlanningState(state);
       }
     },
 
     deletePurchaseRequest: (state, action) => {
-      state.purchaseRequests = state.purchaseRequests.filter(p => p.id !== action.payload);
-      persistPlanningState(state);
+      state.purchaseRequests = state.purchaseRequests.filter((p) => String(p.id) !== String(action.payload));
     },
 
-    // --- Sales Demand Forecasts (early S&OP demand signals) ---
-    addSalesForecast: (state, action) => {
-      const raw = action.payload;
-      const now = new Date().toISOString();
-      const forecast = {
-        id: raw.id || makeCode('FC'),
-        productId: String(raw.productId || '').trim(),
-        sku: String(raw.sku || raw.productId || '').trim().toUpperCase(),
-        productName: String(raw.productName || '').trim(),
-        customerSegment: String(raw.customerSegment || 'Enterprise Sales').trim(),
-        expectedQty: Math.max(1, Number(raw.expectedQty) || 1),
-        expectedDate: raw.expectedDate || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10),
-        confidence: raw.confidence || 'MEDIUM', // HIGH | MEDIUM | LOW
-        submittedBy: String(raw.submittedBy || 'Sales Team').trim(),
-        notes: String(raw.notes || '').trim(),
-        status: raw.status || 'ACTIVE', // ACTIVE | CONVERTED | ARCHIVED
-        createdAt: now
-      };
-      state.salesForecasts.unshift(forecast);
-      persistPlanningState(state);
-    },
-
-    updateSalesForecastStatus: (state, action) => {
-      const { id, status } = action.payload;
-      const fc = state.salesForecasts.find(f => f.id === id);
-      if (fc) {
-        fc.status = status;
-        fc.updatedAt = new Date().toISOString();
-        persistPlanningState(state);
-      }
-    },
-
-    deleteSalesForecast: (state, action) => {
-      state.salesForecasts = state.salesForecasts.filter(f => f.id !== action.payload);
-      persistPlanningState(state);
-    },
-
-    // --- 3-Team Communication Hub (Inventory <-> Sales <-> Projects) ---
     addTeamMessage: (state, action) => {
       const raw = action.payload;
       const now = new Date().toISOString();
       const msg = {
         id: raw.id || makeCode('MSG'),
-        channel: String(raw.channel || 'GENERAL').toUpperCase(), // SALES | PROJECTS | PROCUREMENT | GENERAL
-        senderDept: String(raw.senderDept || 'INVENTORY').toUpperCase(), // INVENTORY | SALES | PROJECTS
+        channel: String(raw.channel || 'GENERAL').toUpperCase(),
+        senderDept: String(raw.senderDept || 'INVENTORY').toUpperCase(),
         senderName: String(raw.senderName || 'Team Member').trim(),
         sku: raw.sku ? String(raw.sku).trim().toUpperCase() : '',
         linkedRef: raw.linkedRef ? String(raw.linkedRef).trim() : '',
-        priority: String(raw.priority || 'MEDIUM').toUpperCase(), // LOW | MEDIUM | HIGH | CRITICAL
+        priority: String(raw.priority || 'MEDIUM').toUpperCase(),
         subject: String(raw.subject || '').trim(),
         body: String(raw.body || '').trim(),
-        status: raw.status || 'OPEN', // OPEN | RESOLVED
+        status: raw.status || 'OPEN',
         replies: [],
         createdAt: now,
         updatedAt: now
       };
       state.teamMessages.unshift(msg);
       state.teamMessages = state.teamMessages.slice(0, 300);
-      persistPlanningState(state);
     },
 
     addMessageReply: (state, action) => {
       const { messageId, senderDept, senderName, body } = action.payload;
-      const msg = state.teamMessages.find(m => m.id === messageId);
+      const msg = state.teamMessages.find((m) => m.id === messageId);
       if (msg && body?.trim()) {
         const now = new Date().toISOString();
         msg.replies = Array.isArray(msg.replies) ? msg.replies : [];
@@ -603,22 +645,19 @@ export const planningSlice = createSlice({
           createdAt: now
         });
         msg.updatedAt = now;
-        persistPlanningState(state);
       }
     },
 
     toggleMessageStatus: (state, action) => {
-      const msg = state.teamMessages.find(m => m.id === action.payload);
+      const msg = state.teamMessages.find((m) => m.id === action.payload);
       if (msg) {
         msg.status = msg.status === 'OPEN' ? 'RESOLVED' : 'OPEN';
         msg.updatedAt = new Date().toISOString();
-        persistPlanningState(state);
       }
     },
 
     deleteTeamMessage: (state, action) => {
-      state.teamMessages = state.teamMessages.filter(m => m.id !== action.payload);
-      persistPlanningState(state);
+      state.teamMessages = state.teamMessages.filter((m) => m.id !== action.payload);
     }
   },
   extraReducers: (builder) => {
@@ -630,7 +669,7 @@ export const planningSlice = createSlice({
       .addCase(syncPlanningFromServer.fulfilled, (state, action) => {
         state.syncStatus = 'connected';
         state.syncError = null;
-        if (Array.isArray(action.payload.dailySnapshots) && action.payload.dailySnapshots.length > 0) {
+        if (Array.isArray(action.payload.dailySnapshots)) {
           state.dailySnapshots = action.payload.dailySnapshots;
         }
         if (Array.isArray(action.payload.salesOrders)) {
@@ -642,31 +681,68 @@ export const planningSlice = createSlice({
         if (Array.isArray(action.payload.teamMessages)) {
           state.teamMessages = action.payload.teamMessages;
         }
-        if (Array.isArray(action.payload.purchaseRequests) && action.payload.purchaseRequests.length > 0) {
+        if (Array.isArray(action.payload.purchaseRequests)) {
           state.purchaseRequests = action.payload.purchaseRequests;
         }
+        if (Array.isArray(action.payload.salesForecasts)) {
+          state.salesForecasts = action.payload.salesForecasts;
+        }
         state.lastSyncedAt = action.payload.timestamp;
-        persistPlanningState(state);
       })
       .addCase(syncPlanningFromServer.rejected, (state, action) => {
         state.syncStatus = 'offline';
         state.syncError = action.payload || 'Offline mode';
+      })
+      .addCase(fetchDailySnapshots.fulfilled, (state, action) => {
+        state.dailySnapshots = action.payload;
+      })
+      .addCase(captureDailySnapshot.fulfilled, (state, action) => {
+        const incoming = action.payload || [];
+        incoming.forEach((snap) => {
+          const idx = state.dailySnapshots.findIndex((s) => s.date === snap.date);
+          if (idx >= 0) {
+            state.dailySnapshots[idx] = snap;
+          } else {
+            state.dailySnapshots.unshift(snap);
+          }
+        });
+        state.dailySnapshots.sort((a, b) => b.date.localeCompare(a.date));
+        state.dailySnapshots = state.dailySnapshots.slice(0, 120);
+      })
+      .addCase(fetchPurchaseRequests.fulfilled, (state, action) => {
+        state.purchaseRequests = action.payload;
+      })
+      .addCase(addPurchaseRequest.fulfilled, (state, action) => {
+        state.purchaseRequests.unshift(action.payload);
+      })
+      .addCase(fetchSalesForecasts.fulfilled, (state, action) => {
+        state.salesForecasts = action.payload;
+      })
+      .addCase(addSalesForecast.fulfilled, (state, action) => {
+        state.salesForecasts.unshift(action.payload);
+      })
+      .addCase(updateSalesForecastStatus.fulfilled, (state, action) => {
+        const idx = state.salesForecasts.findIndex((f) => String(f.id) === String(action.payload.id));
+        if (idx >= 0) {
+          state.salesForecasts[idx] = action.payload;
+        }
+      })
+      .addCase(deleteSalesForecast.fulfilled, (state, action) => {
+        state.salesForecasts = state.salesForecasts.filter((f) => String(f.id) !== String(action.payload));
       })
       .addCase(fetchSalesFulfillmentQueue.fulfilled, (state, action) => {
         state.syncStatus = 'connected';
         state.syncError = null;
         state.salesOrders = action.payload;
         state.lastSyncedAt = new Date().toISOString();
-        persistPlanningState(state);
       })
       .addCase(fulfillSalesOrderOnServer.fulfilled, (state, action) => {
         const updatedId = action.payload?.id;
-        const order = state.salesOrders.find(o => String(o.id) === String(updatedId));
+        const order = state.salesOrders.find((o) => String(o.id) === String(updatedId));
         if (order) {
           order.status = String(action.payload?.fulfillment_status || 'FULFILLED').toUpperCase();
           order.updatedAt = new Date().toISOString();
           order.fulfilledAt = order.updatedAt;
-          persistPlanningState(state);
         }
       })
       .addCase(fetchProjectRequests.fulfilled, (state, action) => {
@@ -674,26 +750,23 @@ export const planningSlice = createSlice({
         state.syncError = null;
         state.projectRequests = action.payload;
         state.lastSyncedAt = new Date().toISOString();
-        persistPlanningState(state);
       })
       .addCase(reserveProjectRequestOnServer.fulfilled, (state, action) => {
         const { id, data } = action.payload;
-        const req = state.projectRequests.find(r => String(r.id) === String(id));
+        const req = state.projectRequests.find((r) => String(r.id) === String(id));
         if (req) {
           req.status = String(data?.status || 'RESERVED').toUpperCase();
           req.updatedAt = new Date().toISOString();
           req.reservedAt = req.updatedAt;
-          persistPlanningState(state);
         }
       })
       .addCase(issueProjectRequestOnServer.fulfilled, (state, action) => {
         const { id, data } = action.payload;
-        const req = state.projectRequests.find(r => String(r.id) === String(id));
+        const req = state.projectRequests.find((r) => String(r.id) === String(id));
         if (req) {
           req.status = String(data?.status || 'ISSUED').toUpperCase();
           req.updatedAt = new Date().toISOString();
           req.issuedAt = req.updatedAt;
-          persistPlanningState(state);
         }
       })
       .addCase(fetchTeamHubMessages.fulfilled, (state, action) => {
@@ -701,35 +774,28 @@ export const planningSlice = createSlice({
         state.syncError = null;
         state.teamMessages = action.payload;
         state.lastSyncedAt = new Date().toISOString();
-        persistPlanningState(state);
       })
       .addCase(postTeamHubMessage.fulfilled, (state, action) => {
         state.syncStatus = 'connected';
         state.syncError = null;
-        const exists = state.teamMessages.some(m => String(m.id) === String(action.payload.id));
+        const exists = state.teamMessages.some((m) => String(m.id) === String(action.payload.id));
         if (!exists) {
           state.teamMessages.unshift(action.payload);
           state.teamMessages = state.teamMessages.slice(0, 300);
-          persistPlanningState(state);
         }
       });
   }
 });
 
 export const {
-  captureDailySnapshot,
   addSalesOrder,
   updateSalesOrderStatus,
   deleteSalesOrder,
   addProjectRequest,
   updateProjectRequestStatus,
   deleteProjectRequest,
-  addPurchaseRequest,
   updatePurchaseRequestStatus,
   deletePurchaseRequest,
-  addSalesForecast,
-  updateSalesForecastStatus,
-  deleteSalesForecast,
   addTeamMessage,
   addMessageReply,
   toggleMessageStatus,

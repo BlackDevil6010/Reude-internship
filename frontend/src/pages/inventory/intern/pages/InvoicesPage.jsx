@@ -1,8 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { updateInvoiceStatus, deleteInvoice } from '../redux/slices/invoicesSlice.js';
-import { deductStockForInvoice, restoreStockForInvoice } from '../redux/slices/productsSlice.js';
-import { logActivity } from '../redux/slices/historySlice.js';
+import { fetchInvoices, updateInvoiceStatus, deleteInvoice } from '../redux/slices/invoicesSlice.js';
+import { fetchHistory } from '../redux/slices/historySlice.js';
 import { useCurrency } from '../hooks/useCurrency.js';
 import CreateInvoiceModal from '../components/CreateInvoiceModal.jsx';
 import InvoiceDetailModal from '../components/InvoiceDetailModal.jsx';
@@ -33,6 +32,10 @@ export default function InvoicesPage() {
 
   const invoices = useSelector(state => state.invoices.items || []);
   const products = useSelector(state => state.products.items || []);
+
+  useEffect(() => {
+    dispatch(fetchInvoices());
+  }, [dispatch]);
 
   // Active Tab: 'ALL' | 'DISPATCHED' | 'PENDING' | 'CANCELLED' | 'LEDGER'
   const [activeTab, setActiveTab] = useState('ALL');
@@ -197,93 +200,39 @@ export default function InvoicesPage() {
     });
   }, [invoices, searchTerm, activeTab, sortBy, products]);
 
-  // Handle status transitions with automated physical stock synchronization
-  const handleStatusChange = (invoiceId, newStatus) => {
-    const targetInvoice = invoices.find(inv => inv.id === invoiceId);
+  // Handle status transitions (backend atomically syncs stock transactions)
+  const handleStatusChange = async (invoiceId, newStatus) => {
+    const targetInvoice = invoices.find(inv => String(inv.id) === String(invoiceId));
     if (!targetInvoice) return;
 
     const oldStatus = targetInvoice.status;
     if (oldStatus === newStatus) return;
 
-    // 1. Transition to Cancelled -> Restore physical stock back to warehouse inventory
-    if (newStatus === 'Cancelled' && oldStatus !== 'Cancelled') {
-      if (Array.isArray(targetInvoice.items) && targetInvoice.items.length > 0) {
-        dispatch(restoreStockForInvoice(targetInvoice.items.map(item => ({
-          productId: item.productId || item.id,
-          quantity: item.quantity
-        }))));
-
-        dispatch(logActivity({
-          type: 'STOCK_RESTORED',
-          action: 'Stock Restored to Inventory',
-          description: `Restored ${targetInvoice.items.length} line item(s) back into warehouse stock due to Cancelled invoice ${targetInvoice.invoiceNumber}.`,
-          entityType: 'Invoice',
-          entityId: invoiceId,
-          badgeColor: 'blue'
-        }));
+    try {
+      const updated = await dispatch(updateInvoiceStatus({ id: invoiceId, status: newStatus })).unwrap();
+      dispatch(fetchHistory());
+      if (selectedInvoice && String(selectedInvoice.id) === String(invoiceId)) {
+        setSelectedInvoice(updated);
       }
-    }
-    // 2. Transition from Cancelled back to Paid/Pending -> Re-deduct physical stock from inventory
-    else if (oldStatus === 'Cancelled' && (newStatus === 'Paid' || newStatus === 'Pending')) {
-      if (Array.isArray(targetInvoice.items) && targetInvoice.items.length > 0) {
-        dispatch(deductStockForInvoice(targetInvoice.items.map(item => ({
-          productId: item.productId || item.id,
-          quantity: item.quantity
-        }))));
-
-        dispatch(logActivity({
-          type: 'STOCK_DEDUCTED',
-          action: 'Stock Outward Dispatched',
-          description: `Deducted warehouse stock for ${targetInvoice.items.length} item(s) due to reactivated invoice ${targetInvoice.invoiceNumber}.`,
-          entityType: 'Invoice',
-          entityId: invoiceId,
-          badgeColor: 'amber'
-        }));
-      }
-    }
-
-    dispatch(updateInvoiceStatus({ id: invoiceId, status: newStatus }));
-    dispatch(logActivity({
-      type: 'INVOICE_UPDATED',
-      action: 'Updated invoice status',
-      description: `Invoice #${targetInvoice.invoiceNumber || invoiceId} marked as ${newStatus}.`,
-      entityType: 'Invoice',
-      entityId: invoiceId,
-      badgeColor: newStatus === 'Paid' ? 'green' : newStatus === 'Pending' ? 'amber' : 'red'
-    }));
-
-    if (selectedInvoice && selectedInvoice.id === invoiceId) {
-      setSelectedInvoice(prev => ({ ...prev, status: newStatus }));
+    } catch (err) {
+      console.error('Failed to update invoice status:', err);
     }
   };
 
-  // Delete invoice with stock safety
-  const handleConfirmDelete = () => {
+  // Delete invoice (backend atomically restores stock if not already cancelled)
+  const handleConfirmDelete = async () => {
     if (!deletingInvoice) return;
     const invId = deletingInvoice.id;
-    const invNum = deletingInvoice.invoiceNumber;
 
-    // If deleting an invoice that was not cancelled, return reserved items to stock
-    if (deletingInvoice.status !== 'Cancelled' && Array.isArray(deletingInvoice.items) && deletingInvoice.items.length > 0) {
-      dispatch(restoreStockForInvoice(deletingInvoice.items.map(item => ({
-        productId: item.productId || item.id,
-        quantity: item.quantity
-      }))));
-    }
-
-    dispatch(deleteInvoice(invId));
-    dispatch(logActivity({
-      type: 'INVOICE_DELETED',
-      action: 'Deleted invoice',
-      description: `Invoice ${invNum} removed from ledger. Associated stock restored to inventory.`,
-      entityType: 'Invoice',
-      entityId: invId,
-      badgeColor: 'red'
-    }));
-
-    setDeletingInvoice(null);
-    if (selectedInvoice && selectedInvoice.id === invId) {
-      setSelectedInvoice(null);
+    try {
+      await dispatch(deleteInvoice(invId)).unwrap();
+      dispatch(fetchHistory());
+      setDeletingInvoice(null);
+      if (selectedInvoice && String(selectedInvoice.id) === String(invId)) {
+        setSelectedInvoice(null);
+      }
+    } catch (err) {
+      console.error('Failed to delete invoice:', err);
     }
   };
 
